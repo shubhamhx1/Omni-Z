@@ -10,7 +10,6 @@ import {
   ChevronLeft,
   LogOut,
   MoreVertical,
-  Music2,
   Pin
 } from 'lucide-react';
 import { ChatSession } from '../types';
@@ -18,56 +17,6 @@ import { DnaRingLogo } from './DnaRingLogo';
 import { useAuth } from '../context/AuthContext';
 import { GoogleIcon } from './GoogleIcon';
 import { Tooltip } from './Tooltip';
-
-export const FrameImageIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
-  <svg 
-    viewBox="0 0 24 24" 
-    fill="none" 
-    stroke="currentColor" 
-    strokeWidth="1.8" 
-    strokeLinecap="round" 
-    strokeLinejoin="round" 
-    className={className}
-  >
-    <rect x="3" y="3" width="18" height="18" rx="4" />
-    <circle cx="8.5" cy="8.5" r="1.5" />
-    <path d="M21 15l-5-5L5 21" />
-  </svg>
-);
-
-export const VideoClapperIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
-  <svg 
-    viewBox="0 0 24 24" 
-    fill="none" 
-    stroke="currentColor" 
-    strokeWidth="1.8" 
-    strokeLinecap="round" 
-    strokeLinejoin="round" 
-    className={className}
-  >
-    <rect x="2" y="4" width="20" height="16" rx="3" />
-    <path d="M6 4l2 4" />
-    <path d="M11 4l2 4" />
-    <path d="M16 4l2 4" />
-    <line x1="2" y1="8" x2="22" y2="8" />
-  </svg>
-);
-
-export const CanvasSquareIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
-  <svg 
-    viewBox="0 0 24 24" 
-    fill="none" 
-    stroke="currentColor" 
-    strokeWidth="1.8" 
-    strokeLinecap="round" 
-    strokeLinejoin="round" 
-    className={className}
-  >
-    <rect x="3" y="3" width="18" height="18" rx="3" />
-    <line x1="12" y1="8" x2="12" y2="16" />
-    <line x1="8" y1="12" x2="16" y2="12" />
-  </svg>
-);
 
 interface SidebarProps {
   isOpen: boolean;
@@ -81,7 +30,6 @@ interface SidebarProps {
   onDeleteSession: (id: string) => void;
   onRenameSession: (id: string, newTitle: string) => void;
   onTogglePinSession?: (id: string) => void;
-  onSelectPrompt?: (prompt: string, title?: string) => void;
 }
 
 export const cleanTitle = (str: string): string => {
@@ -105,13 +53,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDeleteSession,
   onRenameSession,
   onTogglePinSession,
-  onSelectPrompt,
 }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeModal, setActiveModal] = useState<'image' | 'video' | 'music' | 'canvas' | null>(null);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const { user, loginWithGoogle, logout } = useAuth();
 
@@ -345,13 +291,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       setSearchOpen(true);
     } else {
       setSearchOpen((prev) => !prev);
-    }
-  };
-
-  const handlePromptSelect = (prompt: string, title?: string) => {
-    setActiveModal(null);
-    if (onSelectPrompt) {
-      onSelectPrompt(prompt, title);
     }
   };
 
@@ -664,130 +603,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </button>
                 </div>
               </div>
-
-              <div className="relative group flex items-center justify-center w-full">
-                <button
-                  onClick={() => setActiveModal('image')}
-                  className="w-10 h-10 rounded-full hover:bg-[#282a2c] text-[#c4c7c5] hover:text-white transition-all duration-200 cursor-pointer flex items-center justify-center active:scale-95 shrink-0"
-                  aria-label="Create image"
-                >
-                  <FrameImageIcon className="w-5 h-5 text-emerald-400 transition-transform duration-200 group-hover:scale-105" />
-                </button>
-                <div className="absolute left-[46px] top-1/2 -translate-y-1/2 pl-2.5 z-50 pointer-events-none group-hover:pointer-events-auto">
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setActiveModal('image');
-                    }}
-                    className="
-                      flex items-center px-4 py-2 rounded-[18px]
-                      bg-[#e3e3e3] hover:bg-white active:bg-[#d4d6d8]
-                      text-[#1f1f1f] text-sm font-medium tracking-tight whitespace-nowrap
-                      shadow-[0_6px_26px_rgba(0,0,0,0.5)] border border-black/5
-                      cursor-pointer select-none transition-all duration-200
-                      ease-[cubic-bezier(0.16,1,0.3,1)] origin-left
-                      opacity-0 -translate-x-3 scale-90
-                      group-hover:opacity-100 group-hover:translate-x-0 group-hover:scale-100
-                      hover:shadow-[0_8px_32px_rgba(0,0,0,0.55)]
-                    "
-                  >
-                    Create image
-                  </button>
-                </div>
-              </div>
-
-              <div className="relative group flex items-center justify-center w-full">
-                <button
-                  onClick={() => setActiveModal('video')}
-                  className="w-10 h-10 rounded-full hover:bg-[#282a2c] text-[#c4c7c5] hover:text-white transition-all duration-200 cursor-pointer flex items-center justify-center active:scale-95 shrink-0"
-                  aria-label="Create video"
-                >
-                  <VideoClapperIcon className="w-5 h-5 text-sky-400 transition-transform duration-200 group-hover:scale-105" />
-                </button>
-                <div className="absolute left-[46px] top-1/2 -translate-y-1/2 pl-2.5 z-50 pointer-events-none group-hover:pointer-events-auto">
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setActiveModal('video');
-                    }}
-                    className="
-                      flex items-center px-4 py-2 rounded-[18px]
-                      bg-[#e3e3e3] hover:bg-white active:bg-[#d4d6d8]
-                      text-[#1f1f1f] text-sm font-medium tracking-tight whitespace-nowrap
-                      shadow-[0_6px_26px_rgba(0,0,0,0.5)] border border-black/5
-                      cursor-pointer select-none transition-all duration-200
-                      ease-[cubic-bezier(0.16,1,0.3,1)] origin-left
-                      opacity-0 -translate-x-3 scale-90
-                      group-hover:opacity-100 group-hover:translate-x-0 group-hover:scale-100
-                      hover:shadow-[0_8px_32px_rgba(0,0,0,0.55)]
-                    "
-                  >
-                    Create video
-                  </button>
-                </div>
-              </div>
-
-              <div className="relative group flex items-center justify-center w-full">
-                <button
-                  onClick={() => setActiveModal('music')}
-                  className="w-10 h-10 rounded-full hover:bg-[#282a2c] text-[#c4c7c5] hover:text-white transition-all duration-200 cursor-pointer flex items-center justify-center active:scale-95 shrink-0"
-                  aria-label="Create music"
-                >
-                  <Music2 className="w-5 h-5 text-pink-400 transition-transform duration-200 group-hover:scale-105" />
-                </button>
-                <div className="absolute left-[46px] top-1/2 -translate-y-1/2 pl-2.5 z-50 pointer-events-none group-hover:pointer-events-auto">
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setActiveModal('music');
-                    }}
-                    className="
-                      flex items-center px-4 py-2 rounded-[18px]
-                      bg-[#e3e3e3] hover:bg-white active:bg-[#d4d6d8]
-                      text-[#1f1f1f] text-sm font-medium tracking-tight whitespace-nowrap
-                      shadow-[0_6px_26px_rgba(0,0,0,0.5)] border border-black/5
-                      cursor-pointer select-none transition-all duration-200
-                      ease-[cubic-bezier(0.16,1,0.3,1)] origin-left
-                      opacity-0 -translate-x-3 scale-90
-                      group-hover:opacity-100 group-hover:translate-x-0 group-hover:scale-100
-                      hover:shadow-[0_8px_32px_rgba(0,0,0,0.55)]
-                    "
-                  >
-                    Create music
-                  </button>
-                </div>
-              </div>
-
-              <div className="relative group flex items-center justify-center w-full">
-                <button
-                  onClick={() => setActiveModal('canvas')}
-                  className="w-10 h-10 rounded-full hover:bg-[#282a2c] text-[#c4c7c5] hover:text-white transition-all duration-200 cursor-pointer flex items-center justify-center active:scale-95 shrink-0"
-                  aria-label="Canvas"
-                >
-                  <CanvasSquareIcon className="w-5 h-5 text-indigo-400 transition-transform duration-200 group-hover:scale-105" />
-                </button>
-                <div className="absolute left-[46px] top-1/2 -translate-y-1/2 pl-2.5 z-50 pointer-events-none group-hover:pointer-events-auto">
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setActiveModal('canvas');
-                    }}
-                    className="
-                      flex items-center px-4 py-2 rounded-[18px]
-                      bg-[#e3e3e3] hover:bg-white active:bg-[#d4d6d8]
-                      text-[#1f1f1f] text-sm font-medium tracking-tight whitespace-nowrap
-                      shadow-[0_6px_26px_rgba(0,0,0,0.5)] border border-black/5
-                      cursor-pointer select-none transition-all duration-200
-                      ease-[cubic-bezier(0.16,1,0.3,1)] origin-left
-                      opacity-0 -translate-x-3 scale-90
-                      group-hover:opacity-100 group-hover:translate-x-0 group-hover:scale-100
-                      hover:shadow-[0_8px_32px_rgba(0,0,0,0.55)]
-                    "
-                  >
-                    Canvas
-                  </button>
-                </div>
-              </div>
             </div>
           </div>
 
@@ -916,53 +731,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Ask Omni Z"
+                    placeholder="Search chats..."
                     autoFocus
                     className="w-full bg-[#131314] border border-[#3c4043] rounded-full px-3 py-1.5 text-xs text-white placeholder-[#80868b] focus:outline-none focus:border-[#8ab4f8]"
                   />
                 </div>
               )}
             </div>
-
-            <button
-              onClick={() => setActiveModal('image')}
-              className="w-full flex items-center gap-3 px-3 py-1.5 min-h-[32px] rounded-full text-[13px] font-medium text-[#c4c7c5] hover:text-white hover:bg-[#282a2c] transition-colors cursor-pointer text-left select-none"
-            >
-              <div className="w-4 h-4 flex items-center justify-center shrink-0">
-                <FrameImageIcon className="w-4 h-4 text-emerald-400" />
-              </div>
-              <span className="truncate">Create image</span>
-            </button>
-
-            <button
-              onClick={() => setActiveModal('video')}
-              className="w-full flex items-center gap-3 px-3 py-1.5 min-h-[32px] rounded-full text-[13px] font-medium text-[#c4c7c5] hover:text-white hover:bg-[#282a2c] transition-colors cursor-pointer text-left select-none"
-            >
-              <div className="w-4 h-4 flex items-center justify-center shrink-0">
-                <VideoClapperIcon className="w-4 h-4 text-sky-400" />
-              </div>
-              <span className="truncate">Create video</span>
-            </button>
-
-            <button
-              onClick={() => setActiveModal('music')}
-              className="w-full flex items-center gap-3 px-3 py-1.5 min-h-[32px] rounded-full text-[13px] font-medium text-[#c4c7c5] hover:text-white hover:bg-[#282a2c] transition-colors cursor-pointer text-left select-none"
-            >
-              <div className="w-4 h-4 flex items-center justify-center shrink-0">
-                <Music2 className="w-4 h-4 text-pink-400" />
-              </div>
-              <span className="truncate">Create music</span>
-            </button>
-
-            <button
-              onClick={() => setActiveModal('canvas')}
-              className="w-full flex items-center gap-3 px-3 py-1.5 min-h-[32px] rounded-full text-[13px] font-medium text-[#c4c7c5] hover:text-white hover:bg-[#282a2c] transition-colors cursor-pointer text-left select-none"
-            >
-              <div className="w-4 h-4 flex items-center justify-center shrink-0">
-                <CanvasSquareIcon className="w-4 h-4 text-indigo-400" />
-              </div>
-              <span className="truncate">Canvas</span>
-            </button>
           </div>
 
           <div className="px-3 pt-2.5 pb-1">
@@ -1083,334 +858,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           aria-hidden="true"
           title="Slide right to open sidebar"
         />
-      )}
-
-      {activeModal === 'image' && (
-        <div 
-          onClick={() => setActiveModal(null)}
-          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto"
-        >
-          <div 
-            onClick={(e) => e.stopPropagation()}
-            className="bg-[#1e1f20] border border-[#3c4043] rounded-2xl w-full max-w-lg p-5 sm:p-6 shadow-2xl space-y-4 my-auto max-h-[92vh] overflow-y-auto scrollbar-none"
-          >
-            <div className="flex items-center justify-between border-b border-[#2d2f33] pb-3.5">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shadow-inner">
-                  <FrameImageIcon className="w-6 h-6" />
-                </div>
-                <div>
-                  <h3 className="text-base font-semibold text-white tracking-tight">Create image</h3>
-                  <p className="text-xs text-[#9aa0a6]">High-resolution generative imagery, character concepts & landscapes</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setActiveModal(null)}
-                className="p-1 rounded-lg text-[#9aa0a6] hover:text-white hover:bg-[#282a2c] transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div className="text-xs font-medium text-[#c4c7c5]">Inspiration presets:</div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {[
-                  'A futuristic cyberpunk metropolis at twilight with neon rain reflections',
-                  'Ultra-detail macro portrait of a mystical snow owl with natural ambient light',
-                  'Cinematic photorealistic villa integrated into a cliffside overlooking Aegean waters',
-                  'A vibrant 3D claymation character coding on a laptop with glowing holographic icons'
-                ].map((sample, idx) => (
-                  <button
-                    key={idx}
-                    onClick={() => handlePromptSelect(`Generate a photorealistic, ultra-high-resolution image of: ${sample}`, 'Create image')}
-                    className="p-2.5 rounded-xl bg-[#282a2c]/60 hover:bg-[#282a2c] border border-[#3c4043]/50 hover:border-emerald-500/50 text-left text-xs text-[#e3e3e3] hover:text-white transition-all cursor-pointer flex flex-col justify-between group"
-                  >
-                    <span className="line-clamp-2">{sample}</span>
-                    <span className="text-[10px] text-emerald-400 font-medium mt-1.5 flex items-center gap-1 group-hover:underline">
-                      Launch prompt →
-                    </span>
-                  </button>
-                ))}
-              </div>
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const form = e.currentTarget;
-                  const input = form.elements.namedItem('prompt') as HTMLInputElement;
-                  if (input && input.value.trim()) {
-                    handlePromptSelect(`Generate a high-detail photorealistic image of: ${input.value.trim()}`, 'Create image');
-                  }
-                }}
-                className="pt-2 space-y-2.5 border-t border-[#2d2f33]"
-              >
-                <label className="block text-xs font-medium text-[#c4c7c5]">Custom image description:</label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    name="prompt"
-                    placeholder="Describe what you want to create..."
-                    autoFocus
-                    className="flex-1 bg-[#131314] border border-[#3c4043] rounded-xl px-3.5 py-2 text-xs text-white placeholder-[#80868b] focus:outline-none focus:border-emerald-500"
-                  />
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-white text-xs font-semibold cursor-pointer transition-all shadow-md shrink-0"
-                  >
-                    Generate
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {activeModal === 'video' && (
-        <div 
-          onClick={() => setActiveModal(null)}
-          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto"
-        >
-          <div 
-            onClick={(e) => e.stopPropagation()}
-            className="bg-[#1e1f20] border border-[#3c4043] rounded-2xl w-full max-w-lg p-5 sm:p-6 shadow-2xl space-y-4 my-auto max-h-[92vh] overflow-y-auto scrollbar-none"
-          >
-            <div className="flex items-center justify-between border-b border-[#2d2f33] pb-3.5">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-sky-500/20 text-sky-400 flex items-center justify-center shadow-inner">
-                  <VideoClapperIcon className="w-6 h-6" />
-                </div>
-                <div>
-                  <h3 className="text-base font-semibold text-white tracking-tight">Create video</h3>
-                  <p className="text-xs text-[#9aa0a6]">Cinematic video storyboard, scene-by-scene script & camera directions</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setActiveModal(null)}
-                className="p-1 rounded-lg text-[#9aa0a6] hover:text-white hover:bg-[#282a2c] transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div className="text-xs font-medium text-[#c4c7c5]">Video templates & concepts:</div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {[
-                  'Cinematic sci-fi trailer: exploration team discovers an ancient orbital monolith',
-                  'Luxury mechanical timepiece commercial with slow-motion macro tracking shots',
-                  'Atmospheric thriller opening: rainy nighttime cobblestone alleyway in 1920s Prague',
-                  'High-energy tech keynote product reveal with dynamic lighting and camera pans'
-                ].map((sample, idx) => (
-                  <button
-                    key={idx}
-                    onClick={() => handlePromptSelect(`Create a cinematic video storyboard, scene-by-scene script, and camera motion directions for: ${sample}`, 'Create video')}
-                    className="p-2.5 rounded-xl bg-[#282a2c]/60 hover:bg-[#282a2c] border border-[#3c4043]/50 hover:border-sky-500/50 text-left text-xs text-[#e3e3e3] hover:text-white transition-all cursor-pointer flex flex-col justify-between group"
-                  >
-                    <span className="line-clamp-2">{sample}</span>
-                    <span className="text-[10px] text-sky-400 font-medium mt-1.5 flex items-center gap-1 group-hover:underline">
-                      Launch storyboard →
-                    </span>
-                  </button>
-                ))}
-              </div>
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const form = e.currentTarget;
-                  const input = form.elements.namedItem('prompt') as HTMLInputElement;
-                  if (input && input.value.trim()) {
-                    handlePromptSelect(`Create a cinematic video storyboard, scene-by-scene script, and camera motion directions for: ${input.value.trim()}`, 'Create video');
-                  }
-                }}
-                className="pt-2 space-y-2.5 border-t border-[#2d2f33]"
-              >
-                <label className="block text-xs font-medium text-[#c4c7c5]">Custom video scene or narrative:</label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    name="prompt"
-                    placeholder="Describe your video storyline..."
-                    autoFocus
-                    className="flex-1 bg-[#131314] border border-[#3c4043] rounded-xl px-3.5 py-2 text-xs text-white placeholder-[#80868b] focus:outline-none focus:border-sky-500"
-                  />
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-600 active:scale-95 text-white text-xs font-semibold cursor-pointer transition-all shadow-md shrink-0"
-                  >
-                    Generate
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {activeModal === 'music' && (
-        <div 
-          onClick={() => setActiveModal(null)}
-          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto"
-        >
-          <div 
-            onClick={(e) => e.stopPropagation()}
-            className="bg-[#1e1f20] border border-[#3c4043] rounded-2xl w-full max-w-lg p-5 sm:p-6 shadow-2xl space-y-4 my-auto max-h-[92vh] overflow-y-auto scrollbar-none"
-          >
-            <div className="flex items-center justify-between border-b border-[#2d2f33] pb-3.5">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-pink-500/20 text-pink-400 flex items-center justify-center shadow-inner">
-                  <Music2 className="w-6 h-6" />
-                </div>
-                <div>
-                  <h3 className="text-base font-semibold text-white tracking-tight">Create music</h3>
-                  <p className="text-xs text-[#9aa0a6]">Chord progressions, arrangements, tempo, lyrics & track structures</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setActiveModal(null)}
-                className="p-1 rounded-lg text-[#9aa0a6] hover:text-white hover:bg-[#282a2c] transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div className="text-xs font-medium text-[#c4c7c5]">Genres & musical moods:</div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {[
-                  'Lo-fi study chillhop with dusty Rhodes piano, vinyl crackle, and laid-back beat',
-                  'Cinematic orchestral battle theme with rising French horns and tribal war drums',
-                  'Upbeat 80s synthwave anthem with analog arpeggios and punchy gated reverb',
-                  'Warm acoustic indie folk ballad with intimate fingerstyle acoustic guitar'
-                ].map((sample, idx) => (
-                  <button
-                    key={idx}
-                    onClick={() => handlePromptSelect(`Compose an original music track structure, chord progressions, tempo, instrumentation, and lyric sheet for: ${sample}`, 'Create music')}
-                    className="p-2.5 rounded-xl bg-[#282a2c]/60 hover:bg-[#282a2c] border border-[#3c4043]/50 hover:border-pink-500/50 text-left text-xs text-[#e3e3e3] hover:text-white transition-all cursor-pointer flex flex-col justify-between group"
-                  >
-                    <span className="line-clamp-2">{sample}</span>
-                    <span className="text-[10px] text-pink-400 font-medium mt-1.5 flex items-center gap-1 group-hover:underline">
-                      Compose track →
-                    </span>
-                  </button>
-                ))}
-              </div>
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const form = e.currentTarget;
-                  const input = form.elements.namedItem('prompt') as HTMLInputElement;
-                  if (input && input.value.trim()) {
-                    handlePromptSelect(`Compose an original music track structure, chord progressions, tempo, instrumentation, and lyric sheet for: ${input.value.trim()}`, 'Create music');
-                  }
-                }}
-                className="pt-2 space-y-2.5 border-t border-[#2d2f33]"
-              >
-                <label className="block text-xs font-medium text-[#c4c7c5]">Custom music style & instrumentation:</label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    name="prompt"
-                    placeholder="Describe your musical vision or genre..."
-                    autoFocus
-                    className="flex-1 bg-[#131314] border border-[#3c4043] rounded-xl px-3.5 py-2 text-xs text-white placeholder-[#80868b] focus:outline-none focus:border-pink-500"
-                  />
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-xl bg-pink-500 hover:bg-pink-600 active:scale-95 text-white text-xs font-semibold cursor-pointer transition-all shadow-md shrink-0"
-                  >
-                    Compose
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {activeModal === 'canvas' && (
-        <div 
-          onClick={() => setActiveModal(null)}
-          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto"
-        >
-          <div 
-            onClick={(e) => e.stopPropagation()}
-            className="bg-[#1e1f20] border border-[#3c4043] rounded-2xl w-full max-w-lg p-5 sm:p-6 shadow-2xl space-y-4 my-auto max-h-[92vh] overflow-y-auto scrollbar-none"
-          >
-            <div className="flex items-center justify-between border-b border-[#2d2f33] pb-3.5">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-indigo-500/20 text-indigo-400 flex items-center justify-center shadow-inner">
-                  <CanvasSquareIcon className="w-6 h-6" />
-                </div>
-                <div>
-                  <h3 className="text-base font-semibold text-white tracking-tight">Canvas</h3>
-                  <p className="text-xs text-[#9aa0a6]">Interactive workspaces, live code blueprints, schemas & architecture</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setActiveModal(null)}
-                className="p-1 rounded-lg text-[#9aa0a6] hover:text-white hover:bg-[#282a2c] transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div className="text-xs font-medium text-[#c4c7c5]">Canvas workspace templates:</div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {[
-                  'Full-stack cloud application architecture with API gateways and cache layers',
-                  'Interactive React design system and reusable component catalog with code',
-                  'PostgreSQL schema model with relationships, indexing strategies & migrations',
-                  'Multi-agent autonomous cognitive pipeline workflow and state machine'
-                ].map((sample, idx) => (
-                  <button
-                    key={idx}
-                    onClick={() => handlePromptSelect(`Create an interactive modular workspace and code architecture canvas for: ${sample}`, 'Canvas')}
-                    className="p-2.5 rounded-xl bg-[#282a2c]/60 hover:bg-[#282a2c] border border-[#3c4043]/50 hover:border-indigo-500/50 text-left text-xs text-[#e3e3e3] hover:text-white transition-all cursor-pointer flex flex-col justify-between group"
-                  >
-                    <span className="line-clamp-2">{sample}</span>
-                    <span className="text-[10px] text-indigo-400 font-medium mt-1.5 flex items-center gap-1 group-hover:underline">
-                      Launch canvas →
-                    </span>
-                  </button>
-                ))}
-              </div>
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const form = e.currentTarget;
-                  const input = form.elements.namedItem('prompt') as HTMLInputElement;
-                  if (input && input.value.trim()) {
-                    handlePromptSelect(`Create an interactive modular workspace and code architecture canvas for: ${input.value.trim()}`, 'Canvas');
-                  }
-                }}
-                className="pt-2 space-y-2.5 border-t border-[#2d2f33]"
-              >
-                <label className="block text-xs font-medium text-[#c4c7c5]">Custom workspace topic:</label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    name="prompt"
-                    placeholder="Describe what canvas or architecture to build..."
-                    autoFocus
-                    className="flex-1 bg-[#131314] border border-[#3c4043] rounded-xl px-3.5 py-2 text-xs text-white placeholder-[#80868b] focus:outline-none focus:border-indigo-500"
-                  />
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-600 active:scale-95 text-white text-xs font-semibold cursor-pointer transition-all shadow-md shrink-0"
-                  >
-                    Launch
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        </div>
       )}
     </>
   );

@@ -22,75 +22,56 @@ export type DriveConnectionState = 'disconnected' | 'authorizing' | 'connected' 
 
 interface AuthContextType {
   user: AppUser | null;
-  loading: boolean;
   accessToken: string | null;
   isDriveConnected: boolean;
   driveStatus: DriveConnectionState;
   driveEmail: string | null;
-  isDriveMismatched: boolean;
   loginWithGoogle: () => Promise<void>;
-  connectDrive: (customScope?: string) => Promise<boolean>;
+  connectDrive: () => Promise<boolean>;
   disconnectDrive: () => Promise<void>;
-  refreshDriveStatus: () => Promise<void>;
-  loginAsGuest: (name?: string, email?: string) => void;
   logout: () => Promise<void>;
-  authError: string | null;
-  clearError: () => void;
 }
 
 const AuthContext = createContext<AuthContextType>({
   user: null,
-  loading: true,
   accessToken: null,
   isDriveConnected: false,
   driveStatus: 'disconnected',
   driveEmail: null,
-  isDriveMismatched: false,
   loginWithGoogle: async () => {},
   connectDrive: async () => false,
   disconnectDrive: async () => {},
-  refreshDriveStatus: async () => {},
-  loginAsGuest: () => {},
   logout: async () => {},
-  authError: null,
-  clearError: () => {},
 });
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AppUser | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [authError, setAuthError] = useState<string | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(() => getCachedAccessToken());
   const [isDriveConnected, setIsDriveConnected] = useState<boolean>(false);
   const [driveStatus, setDriveStatus] = useState<DriveConnectionState>('disconnected');
   const [driveEmail, setDriveEmail] = useState<string | null>(null);
-  const [isDriveMismatched, setIsDriveMismatched] = useState<boolean>(false);
 
-  const refreshDriveStatus = async () => {
-    if (!user || user.isGuest) {
+  const refreshDriveStatus = async (targetUser: AppUser | null) => {
+    if (!targetUser || targetUser.isGuest) {
       setIsDriveConnected(false);
       setDriveStatus('disconnected');
       setDriveEmail(null);
-      setIsDriveMismatched(false);
       return;
     }
     try {
-      const st = await checkDriveStatus(user.uid, user.email || undefined);
+      const st = await checkDriveStatus(targetUser.uid, targetUser.email || undefined);
       if (st.connected) {
         setIsDriveConnected(true);
         setDriveStatus('connected');
-        setDriveEmail(st.email || user.email);
-        setIsDriveMismatched(Boolean(st.isAccountMismatched));
+        setDriveEmail(st.email || targetUser.email);
       } else {
         setIsDriveConnected(false);
         setDriveStatus('disconnected');
         setDriveEmail(null);
-        setIsDriveMismatched(false);
       }
     } catch {
       setIsDriveConnected(false);
       setDriveStatus('disconnected');
-      setIsDriveMismatched(false);
     }
   };
 
@@ -106,44 +87,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
         setUser(appUser);
         setAccessToken(getCachedAccessToken());
-
-        try {
-          const st = await checkDriveStatus(currentUser.uid, currentUser.email || undefined);
-          if (st.connected) {
-            setIsDriveConnected(true);
-            setDriveStatus('connected');
-            setDriveEmail(st.email || currentUser.email);
-            setIsDriveMismatched(Boolean(st.isAccountMismatched));
-          } else {
-            setIsDriveConnected(false);
-            setDriveStatus('disconnected');
-            setDriveEmail(null);
-            setIsDriveMismatched(false);
-          }
-        } catch {
-          setIsDriveConnected(false);
-          setDriveStatus('disconnected');
-          setIsDriveMismatched(false);
-        }
+        await refreshDriveStatus(appUser);
       } else {
+        setUser(null);
         setAccessToken(null);
         setIsDriveConnected(false);
         setDriveStatus('disconnected');
         setDriveEmail(null);
-        setIsDriveMismatched(false);
-
-        try {
-          const storedGuest = localStorage.getItem('omniz_guest_user');
-          if (storedGuest) {
-            setUser(JSON.parse(storedGuest));
-          } else {
-            setUser(null);
-          }
-        } catch {
-          setUser(null);
-        }
       }
-      setLoading(false);
     });
 
     return () => unsubscribe();
@@ -151,14 +102,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const loginWithGoogle = async () => {
     try {
-      setAuthError(null);
       const res = await signInWithGoogle();
       if (res) {
         setAccessToken(getCachedAccessToken());
-        try {
-          localStorage.removeItem('omniz_guest_user');
-        } catch {}
-        await refreshDriveStatus();
+        await refreshDriveStatus(res);
       }
     } catch (error: any) {
       const code = error?.code || '';
@@ -169,19 +116,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ) {
         return;
       }
-      if (code === 'auth/unauthorized-domain' || error?.message?.includes('unauthorized-domain')) {
-        setAuthError('unauthorized-domain');
-        return;
-      }
-      setAuthError(error?.message || 'Failed to sign in. Please try again.');
+      console.warn('Sign-in error:', error?.message || error);
     }
   };
 
   const connectDrive = async (): Promise<boolean> => {
-    let currentOmniUser = user;
-
     setDriveStatus('authorizing');
-    setAuthError(null);
 
     try {
       const fbRes = await connectGoogleDrive();
@@ -196,20 +136,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setIsDriveConnected(true);
       setDriveStatus('connected');
 
-      const authorizedEmail = fbRes.email || fbRes.user?.email || currentOmniUser?.email || null;
+      const authorizedEmail = fbRes.email || fbRes.user?.email || user?.email || null;
       setDriveEmail(authorizedEmail);
 
       if (fbRes.user) {
-        const updatedUser: AppUser = {
+        setUser({
           uid: fbRes.user.uid,
           email: fbRes.user.email,
           displayName: fbRes.user.displayName,
           photoURL: fbRes.user.photoURL,
           isGuest: false,
-        };
-        setUser(updatedUser);
+        });
       }
-      setIsDriveMismatched(false);
       return true;
     } catch (err: any) {
       console.error('[Drive Auth Error]', err);
@@ -222,13 +160,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setDriveStatus('disconnected');
         return false;
       }
-      if (code === 'auth/popup-blocked') {
-        setAuthError('Google sign-in popup was blocked by your browser. Please allow popups for this site in your browser address bar.');
-        setDriveStatus('error');
-        return false;
-      }
       setDriveStatus('error');
-      setAuthError(err?.message || 'Failed to connect Google Drive.');
       return false;
     }
   };
@@ -242,50 +174,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsDriveConnected(false);
     setDriveStatus('disconnected');
     setDriveEmail(null);
-    setIsDriveMismatched(false);
-  };
-
-  const loginAsGuest = (name = 'Guest User', email = 'guest@omniz.local') => {
-    const guestUser: AppUser = {
-      uid: `guest_${Date.now()}`,
-      displayName: name,
-      email,
-      photoURL: null,
-      isGuest: true,
-    };
-    setUser(guestUser);
-    setAccessToken(null);
-    setIsDriveConnected(false);
-    setDriveStatus('disconnected');
-    setDriveEmail(null);
-    setIsDriveMismatched(false);
-    setAuthError(null);
-    try {
-      localStorage.setItem('omniz_guest_user', JSON.stringify(guestUser));
-    } catch {}
   };
 
   const logout = async () => {
     try {
-      setAuthError(null);
-      try {
-        localStorage.removeItem('omniz_guest_user');
-      } catch {}
       setUser(null);
       setAccessToken(null);
       setIsDriveConnected(false);
       setDriveStatus('disconnected');
       setDriveEmail(null);
-      setIsDriveMismatched(false);
       await signOutUser();
     } catch (error: any) {
       console.warn('Logout notice:', error?.message || error);
-      setUser(null);
-      setAccessToken(null);
-      setIsDriveConnected(false);
-      setDriveStatus('disconnected');
-      setDriveEmail(null);
-      setIsDriveMismatched(false);
     }
   };
 
@@ -293,20 +193,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     <AuthContext.Provider
       value={{
         user,
-        loading,
         accessToken,
         isDriveConnected,
         driveStatus,
         driveEmail,
-        isDriveMismatched,
         loginWithGoogle,
         connectDrive,
         disconnectDrive,
-        refreshDriveStatus,
-        loginAsGuest,
         logout,
-        authError,
-        clearError: () => setAuthError(null),
       }}
     >
       {children}

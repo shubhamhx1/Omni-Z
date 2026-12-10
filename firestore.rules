@@ -1,6 +1,21 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function isValidMemory(userId) {
+      let data = request.resource.data;
+      return data.userId == userId
+        && data.content is string
+        && data.content.size() > 0
+        && data.content.size() <= 1000
+        && data.category is string
+        && data.category.size() <= 40
+        && data.createdAt is number;
+    }
+
     // Health check collection for connection validation
     match /test/{docId} {
       allow read: if true;
@@ -9,11 +24,17 @@ service cloud.firestore {
 
     // User profile documents - each user can only read/write their own document
     match /users/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read, write: if isOwner(userId);
 
       // User chat sessions and conversations
       match /sessions/{sessionId} {
-        allow read, write: if request.auth != null && request.auth.uid == userId;
+        allow read, write: if isOwner(userId);
+      }
+
+      // User persistent vector memories
+      match /memories/{memoryId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidMemory(userId);
       }
     }
   }

@@ -10,11 +10,8 @@ import {
   Check, 
   Volume2, 
   VolumeX, 
-  ThumbsUp, 
-  ThumbsDown, 
   Paperclip, 
   X,
-  Cpu,
   Code,
   FileText,
   Image as ImageIcon,
@@ -23,37 +20,17 @@ import {
   Brain,
   RefreshCw,
   Wand2,
-  Ratio,
-  Eye,
-  Layers,
-  Sun,
-  Camera,
-  Scan,
-  Table,
-  BarChart2,
-  Smartphone,
-  Monitor,
   Square,
   Zap,
   ChevronDown,
   GraduationCap,
-  MoreHorizontal,
-  ChevronRight,
-  Terminal,
-  Sigma,
-  Database,
   Search,
-  HardDrive,
-  FolderPlus,
-  Sparkles,
   FileUp,
   Dna,
   AlertCircle,
-  CheckCircle2,
   FileSpreadsheet,
   Presentation,
   FileCode,
-  LogOut,
   FolderOpen,
   Folder
 } from 'lucide-react';
@@ -71,7 +48,6 @@ import {
   formatDriveModifiedDate, 
   DriveFile 
 } from '../services/googleDrive';
-import { LegalModal } from './LegalModal';
 
 const GoogleColorIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
   <svg viewBox="0 0 48 48" className={className}>
@@ -102,48 +78,10 @@ const GoogleDriveOutlineIcon: React.FC<{ className?: string }> = ({ className = 
   </svg>
 );
 
-const GooglePhotosIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className}>
-    <path d="M12 12V4a4 4 0 0 1 4 4v4h-4z" />
-    <path d="M12 12h8a4 4 0 0 1-4 4h-4v-4z" />
-    <path d="M12 12v8a4 4 0 0 1-4-4v-4h4z" />
-    <path d="M12 12H4a4 4 0 0 1 4-4h4v4z" />
-  </svg>
-);
-
-const AvatarSmileIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className}>
-    <circle cx="12" cy="12" r="9" />
-    <circle cx="9" cy="10" r="1.2" fill="currentColor" />
-    <circle cx="15" cy="10" r="1.2" fill="currentColor" />
-    <path d="M8 14.5c1.2 1.5 2.8 2 4 2s2.8-.5 4-2" />
-  </svg>
-);
-
 const CodeBracketsIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className}>
     <polyline points="16 18 22 12 16 6" />
     <polyline points="8 6 2 12 8 18" />
-  </svg>
-);
-
-const NotebookOutlineIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className}>
-    <rect x="5" y="3" width="14" height="18" rx="2" />
-    <line x1="9" y1="3" x2="9" y2="21" />
-    <line x1="12" y1="8" x2="16" y2="8" />
-    <line x1="12" y1="12" x2="16" y2="12" />
-  </svg>
-);
-
-export const ModelDnaIcon = Dna;
-
-const DeepResearchAtomIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className}>
-    <circle cx="12" cy="12" r="2.5" />
-    <ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(30 12 12)" />
-    <ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(-30 12 12)" />
-    <ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(90 12 12)" />
   </svg>
 );
 
@@ -152,8 +90,7 @@ interface ChatViewProps {
   messages: ChatMessage[];
   onSendMessage: (
     text: string, 
-    attachments: Attachment[], 
-    extraOptions?: { imageAspectRatio?: string }
+    attachments: Attachment[]
   ) => Promise<void>;
   isLoading: boolean;
   enableSearch: boolean;
@@ -161,7 +98,6 @@ interface ChatViewProps {
   onSelectModel?: (model: string) => void;
   deepThinkingEnabled?: boolean;
   onToggleDeepThinking?: (enabled: boolean) => void;
-  onClearChat?: () => void;
   onStopGeneration?: () => void;
   isTemporaryChat?: boolean;
   onTurnOffTemporaryChat?: () => void;
@@ -187,21 +123,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [activeSpeechId, setActiveSpeechId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copiedThoughtId, setCopiedThoughtId] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<Record<string, 'up' | 'down'>>({});
   const [dragOver, setDragOver] = useState(false);
   const [downloadingUrl, setDownloadingUrl] = useState<string | null>(null);
   const [previewModalImage, setPreviewModalImage] = useState<{ url: string; prompt?: string } | null>(null);
   const [expandedThoughts, setExpandedThoughts] = useState<Record<string, boolean>>({});
-  const [selectedAspectRatio, setSelectedAspectRatio] = useState<'1:1' | '16:9' | '9:16' | '4:3'>('1:1');
-  const [showImageStudio, setShowImageStudio] = useState(false);
-  const [studioCategory, setStudioCategory] = useState<'style' | 'lighting' | 'camera'>('style');
   const [isEnhancingPrompt, setIsEnhancingPrompt] = useState(false);
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
   const modelDropdownRef = useRef<HTMLDivElement>(null);
 
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
-  const [activeSubmenu, setActiveSubmenu] = useState<'uploads' | 'tools' | null>(null);
-  const { user, accessToken, isDriveConnected, driveStatus, driveEmail, isDriveMismatched, connectDrive, disconnectDrive } = useAuth();
+  const { user, accessToken, isDriveConnected, driveStatus, driveEmail, connectDrive, disconnectDrive } = useAuth();
 
   const [showDriveModal, setShowDriveModal] = useState(false);
   const [driveSearchQuery, setDriveSearchQuery] = useState('');
@@ -219,15 +150,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [isImportingGithub, setIsImportingGithub] = useState(false);
   const [githubImportError, setGithubImportError] = useState<string | null>(null);
 
-  const [legalModalOpen, setLegalModalOpen] = useState(false);
-  const [legalModalTab, setLegalModalTab] = useState<'privacy' | 'terms' | 'google-disclosure'>('privacy');
-
   const cancelDriveConnectRef = useRef(false);
   const attachMenuRef = useRef<HTMLDivElement>(null);
-  const codeFileInputRef = useRef<HTMLInputElement>(null);
   const folderFileInputRef = useRef<HTMLInputElement>(null);
-  const photoFileInputRef = useRef<HTMLInputElement>(null);
-  const notebookFileInputRef = useRef<HTMLInputElement>(null);
 
   const loadDriveFiles = useCallback(async (userIdOrToken: string, tab: 'recent' | 'my-drive' | 'shared', queryStr: string, folderId?: string) => {
     if (!userIdOrToken) return;
@@ -423,14 +348,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const handleClickOutside = (event: MouseEvent | TouchEvent) => {
       if (attachMenuRef.current && !attachMenuRef.current.contains(event.target as Node)) {
         setAttachMenuOpen(false);
-        setActiveSubmenu(null);
       }
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setAttachMenuOpen(false);
-        setActiveSubmenu(null);
       }
     };
 
@@ -474,12 +397,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
-  const handleRemixImage = (promptText?: string) => {
-    if (!promptText) return;
-    const remixPrompt = `Generate a high-fidelity visual remix and variation of: "${promptText}". Introduce dramatic lighting shifts, elevated detail, and cinematic perspective.`;
-    onSendMessage(remixPrompt, [], { imageAspectRatio: selectedAspectRatio });
-  };
-
   const handleDownloadImage = async (imgUrl: string, promptText?: string) => {
     setDownloadingUrl(imgUrl);
     try {
@@ -498,8 +415,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       link.click();
       document.body.removeChild(link);
       setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
-    } catch {
-      window.open(imgUrl, '_blank');
+    } catch (err) {
+      console.warn('Image download failed:', err);
     } finally {
       setDownloadingUrl(null);
     }
@@ -510,6 +427,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const speechRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
 
   const prevSessionIdRef = useRef<string | undefined>(sessionId);
   const prevMessageCountRef = useRef<number>(messages.length);
@@ -544,17 +464,69 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   }, [inputText]);
 
-  const handleToggleVoice = () => {
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-
-    if (!SpeechRecognition) {
-      alert('Speech recognition is not supported in this browser. Please use a supported browser.');
+  const handleToggleVoice = async () => {
+    if (isRecording) {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+      setIsRecording(false);
       return;
     }
 
-    if (isRecording) {
-      setIsRecording(false);
+    // Prefer native Gemini 3.5 Transcribe via MediaRecorder for cross-browser accuracy
+    if (navigator.mediaDevices && typeof MediaRecorder !== 'undefined') {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
+        const recorder = new MediaRecorder(stream, { mimeType });
+        audioChunksRef.current = [];
+
+        recorder.ondataavailable = (ev) => {
+          if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+        };
+
+        recorder.onstop = async () => {
+          stream.getTracks().forEach((t) => t.stop());
+          const blob = new Blob(audioChunksRef.current, { type: mimeType });
+          audioChunksRef.current = [];
+          if (blob.size < 256) return;
+
+          const reader = new FileReader();
+          reader.onloadend = async () => {
+            const dataUrl = reader.result as string;
+            const base64 = dataUrl?.split(',')[1];
+            if (!base64) return;
+            try {
+              const res = await fetch('/api/transcribe', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ audioBase64: base64, mimeType }),
+              });
+              if (res.ok) {
+                const data = await res.json();
+                if (data.text) {
+                  setInputText((prev) => (prev ? `${prev} ${data.text}` : data.text));
+                }
+              }
+            } catch (err) {
+              console.warn('Gemini transcription error:', err);
+            }
+          };
+          reader.readAsDataURL(blob);
+        };
+
+        mediaRecorderRef.current = recorder;
+        recorder.start();
+        setIsRecording(true);
+        return;
+      } catch (err) {
+        console.warn('MediaRecorder unavailable, trying browser SpeechRecognition:', err);
+      }
+    }
+
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
       return;
     }
 
@@ -580,29 +552,66 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
-  const handleToggleTTS = (msgId: string, text: string) => {
-    if (!('speechSynthesis' in window)) return;
+  const handleToggleTTS = async (msgId: string, text: string) => {
+    if (ttsAudioRef.current) {
+      ttsAudioRef.current.pause();
+      ttsAudioRef.current = null;
+    }
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
 
     if (activeSpeechId === msgId) {
-      window.speechSynthesis.cancel();
       setActiveSpeechId(null);
       return;
     }
 
-    window.speechSynthesis.cancel();
+    setActiveSpeechId(msgId);
     const cleanText = text
       .replace(/```[\s\S]*?```/g, 'Code block omitted.')
       .replace(/[#*`_~]/g, '')
-      .slice(0, 1000);
+      .trim()
+      .slice(0, 1500);
 
-    const utterance = new SpeechSynthesisUtterance(cleanText);
-    utterance.rate = 1.05;
-    utterance.onend = () => setActiveSpeechId(null);
-    utterance.onerror = () => setActiveSpeechId(null);
+    try {
+      const res = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: cleanText, voiceName: 'Kore' }),
+      });
 
-    speechRef.current = utterance;
-    setActiveSpeechId(msgId);
-    window.speechSynthesis.speak(utterance);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.audioBase64) {
+          const mime = data.mimeType || 'audio/wav';
+          const audio = new Audio(`data:${mime};base64,${data.audioBase64}`);
+          ttsAudioRef.current = audio;
+          audio.onended = () => {
+            ttsAudioRef.current = null;
+            setActiveSpeechId(null);
+          };
+          audio.onerror = () => {
+            ttsAudioRef.current = null;
+            setActiveSpeechId(null);
+          };
+          await audio.play();
+          return;
+        }
+      }
+    } catch (err) {
+      console.warn('Gemini TTS unavailable, falling back to browser speech:', err);
+    }
+
+    if ('speechSynthesis' in window) {
+      const utterance = new SpeechSynthesisUtterance(cleanText.slice(0, 1000));
+      utterance.rate = 1.05;
+      utterance.onend = () => setActiveSpeechId(null);
+      utterance.onerror = () => setActiveSpeechId(null);
+      speechRef.current = utterance;
+      window.speechSynthesis.speak(utterance);
+    } else {
+      setActiveSpeechId(null);
+    }
   };
 
   const handleCopyMessage = async (msgId: string, text: string) => {
@@ -633,28 +642,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
-  const insertPromptTemplate = (template: string) => {
-    setInputText((prev) => {
-      if (!prev.trim()) return template;
-      return `${template} ${prev}`;
-    });
-    setTimeout(() => {
-      if (textareaRef.current) {
-        textareaRef.current.focus();
-        const len = textareaRef.current.value.length;
-        textareaRef.current.setSelectionRange(len, len);
-      }
-    }, 10);
-  };
-
   const processFileList = useCallback((files: FileList | File[]) => {
     Array.from(files).forEach((file) => {
       const isImg = file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(file.name);
+      const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+      const isAudio = file.type.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|webm|flac)$/i.test(file.name);
+      const isVideo = file.type.startsWith('video/') || /\.(mp4|mov|webm)$/i.test(file.name);
+      const isNativeMultimodal = isImg || isPdf || isAudio || isVideo;
       const reader = new FileReader();
-      if (isImg) {
+
+      if (isNativeMultimodal) {
         reader.onload = (ev) => {
           const res = ev.target?.result as string;
           if (res) {
+            const fallbackType = isPdf
+              ? 'application/pdf'
+              : isAudio
+              ? 'audio/mpeg'
+              : isVideo
+              ? 'video/mp4'
+              : 'image/png';
             setAttachments((prev) => [
               ...prev,
               {
@@ -662,7 +669,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 name: file.name && file.name !== 'image.png' && file.name !== 'blob'
                   ? file.name
                   : `pasted_image_${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.png`,
-                type: file.type || 'image/png',
+                type: file.type || fallbackType,
                 size: file.size || Math.round(res.length * 0.75),
                 dataUrl: res,
               },
@@ -926,7 +933,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const currentAttachments = [...attachments];
     setInputText('');
     setAttachments([]);
-    await onSendMessage(trimmed, currentAttachments, { imageAspectRatio: selectedAspectRatio });
+    await onSendMessage(trimmed, currentAttachments);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -992,34 +999,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
       />
       <input
         type="file"
-        ref={codeFileInputRef}
-        onChange={handleFileChange}
-        multiple
-        accept=".py,.ts,.tsx,.js,.jsx,.json,.sql,.cpp,.c,.h,.rs,.go,.sh,.html,.css,.yaml,.yml"
-        className="hidden"
-      />
-      <input
-        type="file"
         ref={folderFileInputRef}
         onChange={handleFolderUpload}
         {...({ webkitdirectory: '', directory: '' } as any)}
         multiple
-        className="hidden"
-      />
-      <input
-        type="file"
-        ref={photoFileInputRef}
-        onChange={handleFileChange}
-        multiple
-        accept="image/*"
-        className="hidden"
-      />
-      <input
-        type="file"
-        ref={notebookFileInputRef}
-        onChange={handleFileChange}
-        multiple
-        accept=".ipynb,.md,.txt,.json"
         className="hidden"
       />
 
@@ -1214,18 +1197,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                   <button
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      handleRemixImage(message.imagePrompt);
-                                    }}
-                                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-purple-900/80 hover:bg-purple-800 backdrop-blur-md text-purple-200 hover:text-white text-xs font-medium border border-purple-400/30 shadow-2xl hover:scale-105 active:scale-95 transition-all cursor-pointer"
-                                    title="Generate AI variation / remix"
-                                  >
-                                    <RefreshCw className="w-3 h-3" />
-                                    <span>Remix</span>
-                                  </button>
-
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation();
                                       handleDownloadImage(imgUrl, message.imagePrompt);
                                     }}
                                     disabled={downloadingUrl === imgUrl}
@@ -1330,12 +1301,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             )}
                           </button>
 
-                          {(message.content.includes('I encountered an issue') || message.content.includes('Service Notice')) && (
+                          {(message.content.includes('I encountered an issue') || message.content.includes('Service Notice') || message.content.includes('Request Error')) && (
                             <button
                               onClick={() => {
                                 const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
                                 if (lastUserMsg) {
-                                  onSendMessage(lastUserMsg.content, lastUserMsg.attachments || [], { imageAspectRatio: selectedAspectRatio });
+                                  onSendMessage(lastUserMsg.content, lastUserMsg.attachments || []);
                                 }
                               }}
                               disabled={isLoading}
@@ -1346,27 +1317,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               <span>Retry Request</span>
                             </button>
                           )}
-
-                          <div className="flex items-center gap-1 ml-auto">
-                            <button
-                              onClick={() => setFeedback((prev) => ({ ...prev, [message.id]: 'up' }))}
-                              className={`p-1.5 rounded-full hover:bg-[#282a2c] transition-colors cursor-pointer ${
-                                feedback[message.id] === 'up' ? 'text-white' : 'hover:text-[#e3e3e3]'
-                              }`}
-                              title="Good response"
-                            >
-                              <ThumbsUp className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              onClick={() => setFeedback((prev) => ({ ...prev, [message.id]: 'down' }))}
-                              className={`p-1.5 rounded-full hover:bg-[#282a2c] transition-colors cursor-pointer ${
-                                feedback[message.id] === 'down' ? 'text-white' : 'hover:text-[#e3e3e3]'
-                              }`}
-                              title="Bad response"
-                            >
-                              <ThumbsDown className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
                         </div>
                       </div>
                     </div>
@@ -1502,246 +1452,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   );
                 })}
               </div>
-
-              <div>
-                <div className="text-[11px] font-semibold text-[#8ab4f8] uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
-                  <Eye className="w-3.5 h-3.5" /> Multimodal Vision Intelligence:
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-1.5">
-                  {[
-                    {
-                      icon: Scan,
-                      title: 'Extract OCR & Tables',
-                      desc: 'Converts printed/handwritten text and figures into clean Markdown tables.',
-                      prompt: 'Extract all text, numbers, and tabular data from this attachment cleanly into structured Markdown tables.',
-                    },
-                    {
-                      icon: BarChart2,
-                      title: 'Chart & Visual Analytics',
-                      desc: 'Analyzes chart trends, axes, statistical anomalies, and key takeaways.',
-                      prompt: 'Analyze this chart/diagram thoroughly: identify all axes, variables, data trends, anomalies, component flows, and critical conclusions.',
-                    },
-                    {
-                      icon: Code,
-                      title: 'Screenshot to Code',
-                      desc: 'Converts UI mockups or screenshots into production Tailwind CSS and React code.',
-                      prompt: 'Convert this UI screenshot/wireframe into complete, modern, responsive Tailwind CSS and React component code.',
-                    },
-                    {
-                      icon: Eye,
-                      title: 'Art & Design Critique',
-                      desc: 'Evaluates composition, color palette, lighting, and aesthetic medium.',
-                      prompt: 'Provide an in-depth artistic critique of this visual: evaluate composition, color harmony, lighting sources, and aesthetics.',
-                    },
-                    {
-                      icon: FileText,
-                      title: 'Executive Summary',
-                      desc: 'Synthesizes key findings, pros/cons, and actionable bullet points.',
-                      prompt: 'Provide a concise executive summary, critical takeaways, and actionable bullet points from this attachment.',
-                    },
-                    {
-                      icon: Layers,
-                      title: 'Detect Objects & Elements',
-                      desc: 'Inventories all people, objects, text elements, and background entities.',
-                      prompt: 'Inspect and inventory all objects, people, text elements, background features, and semantic layers detected in this visual.',
-                    },
-                  ].map((action, i) => {
-                    const Icon = action.icon;
-                    return (
-                      <button
-                        key={i}
-                        onClick={() => {
-                          onSendMessage(action.prompt, attachments, { imageAspectRatio: selectedAspectRatio });
-                          setAttachments([]);
-                        }}
-                        className="p-2 rounded-xl border border-[#2d2f33] bg-[#222427]/80 hover:bg-[#282a2c] hover:border-[#8ab4f8]/50 text-left transition-all cursor-pointer group flex items-start gap-2"
-                        title={action.desc}
-                      >
-                        <div className="p-1.5 rounded-lg bg-[#1e1f20] text-[#8ab4f8] group-hover:scale-105 transition-transform shrink-0 mt-0.5">
-                          <Icon className="w-3.5 h-3.5" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="font-medium text-white text-xs flex items-center gap-1">
-                            <span>{action.title}</span>
-                            <span className="text-[10px] text-[#8ab4f8] opacity-0 group-hover:opacity-100 transition-opacity">→ Run</span>
-                          </div>
-                          <div className="text-[10px] text-[#80868b] truncate leading-tight mt-0.5">{action.desc}</div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {showImageStudio && (
-            <div className="p-4 rounded-3xl bg-[#1e1f20] border border-[#3c4043] space-y-3.5 text-xs shadow-2xl animate-in fade-in slide-in-from-bottom-3 duration-200">
-
-              <div className="flex items-center justify-between pb-2 border-b border-[#2d2f33]">
-                <div className="flex items-center gap-2">
-                  <div className="p-1.5 rounded-lg bg-gradient-to-tr from-pink-500 to-purple-600 text-white">
-                    <ImageIcon className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <div className="font-semibold text-white text-sm flex items-center gap-1.5">
-                      AI Image Studio <span className="text-[10px] px-2 py-0.2 bg-purple-500/20 text-purple-300 rounded-full border border-purple-500/30">Pro Engine</span>
-                    </div>
-                    <div className="text-[11px] text-[#80868b]">Select aspect ratio, cinematography presets, and direct generation</div>
-                  </div>
-                </div>
-                <button
-                  onClick={() => setShowImageStudio(false)}
-                  className="p-1 rounded-full hover:bg-[#282a2c] text-[#80868b] hover:text-white transition-colors cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div>
-                <div className="text-[11px] font-semibold text-[#80868b] uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                  <Ratio className="w-3.5 h-3.5 text-[#8ab4f8]" /> 1. Select Aspect Ratio
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {[
-                    { id: '1:1', label: '1:1 Square', sub: '1024 × 1024', icon: <Square className="w-4 h-4" /> },
-                    { id: '16:9', label: '16:9 Cinema', sub: '1280 × 720', icon: <Monitor className="w-4 h-4" /> },
-                    { id: '9:16', label: '9:16 Portrait', sub: '720 × 1280', icon: <Smartphone className="w-4 h-4" /> },
-                    { id: '4:3', label: '4:3 Canvas', sub: '1024 × 768', icon: <Layers className="w-4 h-4" /> },
-                  ].map((item) => {
-                    const isSelected = selectedAspectRatio === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        onClick={() => setSelectedAspectRatio(item.id as any)}
-                        className={`p-2.5 rounded-xl border flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
-                          isSelected
-                            ? 'border-[#8ab4f8] bg-[#8ab4f8]/10 text-white shadow-md'
-                            : 'border-[#2d2f33] bg-[#282a2c]/60 text-[#c4c7c5] hover:border-[#3c4043] hover:text-white'
-                        }`}
-                      >
-                        <div className={isSelected ? 'text-[#8ab4f8]' : 'text-[#80868b]'}>{item.icon}</div>
-                        <div className="font-semibold text-xs">{item.label}</div>
-                        <div className="text-[10px] text-[#80868b] font-mono">{item.sub}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <div className="text-[11px] font-semibold text-[#80868b] uppercase tracking-wider flex items-center gap-1.5">
-                    <Layers className="w-3.5 h-3.5 text-[#8ab4f8]" /> 2. Cinematography Presets
-                  </div>
-                  <div className="flex items-center gap-1 bg-[#282a2c] p-0.5 rounded-lg text-[11px]">
-                    {(['style', 'lighting', 'camera'] as const).map((cat) => (
-                      <button
-                        key={cat}
-                        onClick={() => setStudioCategory(cat)}
-                        className={`px-2.5 py-0.5 rounded-md capitalize transition-all cursor-pointer ${
-                          studioCategory === cat
-                            ? 'bg-[#1e1f20] text-white font-medium shadow-xs'
-                            : 'text-[#80868b] hover:text-[#c4c7c5]'
-                        }`}
-                      >
-                        {cat}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap gap-1.5">
-                  {studioCategory === 'style' &&
-                    [
-                      'Cinematic Cyberpunk',
-                      'Photorealistic 8K',
-                      'Studio Anime',
-                      '3D Octane Render',
-                      'Moody Watercolor',
-                      'Dark Fantasy Oil',
-                      'Minimalist Bauhaus',
-                      'Retro Pixel Art',
-                    ].map((style) => (
-                      <button
-                        key={style}
-                        onClick={() => {
-                          setInputText((prev) =>
-                            prev ? `${prev}, ${style.toLowerCase()}` : `Generate an artwork of a futuristic city, in ${style.toLowerCase()} style`
-                          );
-                          textareaRef.current?.focus();
-                        }}
-                        className="px-2.5 py-1 rounded-full bg-[#282a2c] hover:bg-[#383b40] text-[#c4c7c5] hover:text-white text-xs transition-all border border-[#2d2f33] cursor-pointer"
-                      >
-                        + {style}
-                      </button>
-                    ))}
-
-                  {studioCategory === 'lighting' &&
-                    [
-                      'Golden Hour Sunbeams',
-                      'Neon Rim Lighting',
-                      'Volumetric Misty Haze',
-                      'Studio Softbox Ambient',
-                      'Dramatic Chiaroscuro',
-                      'Bioluminescent Glow',
-                    ].map((light) => (
-                      <button
-                        key={light}
-                        onClick={() => {
-                          setInputText((prev) =>
-                            prev ? `${prev}, with ${light.toLowerCase()}` : `Generate a portrait with ${light.toLowerCase()}`
-                          );
-                          textareaRef.current?.focus();
-                        }}
-                        className="px-2.5 py-1 rounded-full bg-[#282a2c] hover:bg-[#383b40] text-[#c4c7c5] hover:text-white text-xs transition-all border border-[#2d2f33] cursor-pointer"
-                      >
-                        + {light}
-                      </button>
-                    ))}
-
-                  {studioCategory === 'camera' &&
-                    [
-                      'Wide Angle 24mm',
-                      'Macro 100mm Detail',
-                      '85mm Portrait Bokeh',
-                      'Aerial Cinematic Drone',
-                      'Fish-Eye Lens',
-                      'Cinematic Pan Shot',
-                    ].map((cam) => (
-                      <button
-                        key={cam}
-                        onClick={() => {
-                          setInputText((prev) =>
-                            prev ? `${prev}, shot on ${cam.toLowerCase()}` : `Generate a cinematic scene shot on ${cam.toLowerCase()}`
-                          );
-                          textareaRef.current?.focus();
-                        }}
-                        className="px-2.5 py-1 rounded-full bg-[#282a2c] hover:bg-[#383b40] text-[#c4c7c5] hover:text-white text-xs transition-all border border-[#2d2f33] cursor-pointer"
-                      >
-                        + {cam}
-                      </button>
-                    ))}
-                </div>
-              </div>
-
-              <div className="pt-2 border-t border-[#2d2f33] flex items-center justify-between">
-                <div className="text-[11px] text-[#80868b]">
-                  Ratio active: <span className="text-[#8ab4f8] font-mono font-semibold">{selectedAspectRatio}</span>
-                </div>
-                <button
-                  onClick={() => {
-                    const promptToRun = inputText.trim() || 'Generate a high-fidelity cinematic artwork of an ethereal fantasy landscape with glowing aurora';
-                    onSendMessage(promptToRun, [], { imageAspectRatio: selectedAspectRatio });
-                    setShowImageStudio(false);
-                    setInputText('');
-                  }}
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-gradient-to-r from-purple-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 text-white font-medium text-xs shadow-lg transition-all active:scale-95 cursor-pointer"
-                >
-                  <Wand2 className="w-3.5 h-3.5" />
-                  <span>Generate Artwork ({selectedAspectRatio})</span>
-                </button>
-              </div>
             </div>
           )}
 
@@ -1775,16 +1485,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <div className="relative flex items-center shrink-0" ref={attachMenuRef}>
               <button
                 type="button"
-                onClick={() => {
-                  setAttachMenuOpen(!attachMenuOpen);
-                  setActiveSubmenu(null);
-                }}
+                onClick={() => setAttachMenuOpen(!attachMenuOpen)}
                 className={`w-9 h-9 rounded-full flex items-center justify-center transition-all duration-200 cursor-pointer shrink-0 ${
                   attachMenuOpen
                     ? 'bg-[#2d2f33] text-white rotate-45'
                     : 'hover:bg-[#282a2c] text-[#c4c7c5] hover:text-white'
                 }`}
-                aria-label="Add to prompt / attach files & tools"
+                aria-label="Attach files"
                 aria-expanded={attachMenuOpen}
               >
                 <Plus className="w-5 h-5" />
@@ -1794,34 +1501,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <div className={`absolute left-0 z-50 flex animate-in fade-in zoom-in-95 duration-150 ${
                   isInitialState ? 'top-full mt-2.5 items-start' : 'bottom-full mb-2.5 items-end'
                 }`}>
-
-                  <div className={`w-[230px] sm:w-[245px] overflow-y-auto rounded-2xl bg-[#1e1f20] border border-[#3c4043] shadow-[0_16px_48px_rgba(0,0,0,0.85)] py-2 text-[#e3e3e3] text-[13.5px] select-none backdrop-blur-md ${
-                    isInitialState ? 'max-h-[min(460px,calc(54vh-20px))]' : 'max-h-[min(460px,calc(100vh-140px))]'
-                  }`}>
-
-                    <div className="flex items-center gap-2.5 px-3.5 py-1.5 mb-1 text-[#e3e3e3] font-medium border-b border-[#2d2f33]">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAttachMenuOpen(false);
-                          setActiveSubmenu(null);
-                        }}
-                        className="p-1 rounded-full hover:bg-[#282a2c] text-[#9aa0a6] hover:text-white transition-colors cursor-pointer"
-                        title="Close"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                      <span className="text-[14px] font-medium tracking-tight">Ask Omni Z</span>
-                    </div>
-
+                  <div className="w-[220px] overflow-y-auto rounded-2xl bg-[#1e1f20] border border-[#3c4043] shadow-[0_16px_48px_rgba(0,0,0,0.85)] py-1.5 text-[#e3e3e3] text-[13.5px] select-none backdrop-blur-md">
                     <button
                       type="button"
-                      onMouseEnter={() => setActiveSubmenu(null)}
                       onClick={() => {
                         fileInputRef.current?.click();
                         setAttachMenuOpen(false);
                       }}
-                      className="w-full flex items-center gap-3.5 px-3.5 py-2 hover:bg-[#282a2c] text-left transition-colors cursor-pointer group"
+                      className="w-full flex items-center gap-3 px-3.5 py-2 hover:bg-[#282a2c] text-left transition-colors cursor-pointer group"
                     >
                       <Paperclip className="w-4 h-4 text-[#c4c7c5] group-hover:text-white shrink-0 stroke-[1.8]" />
                       <span>Upload files</span>
@@ -1829,220 +1516,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                     <button
                       type="button"
-                      onMouseEnter={() => setActiveSubmenu(null)}
                       onClick={handleAddFromDriveClick}
-                      className="w-full flex items-center gap-3.5 px-3.5 py-2 hover:bg-[#282a2c] text-left transition-colors cursor-pointer group"
+                      className="w-full flex items-center gap-3 px-3.5 py-2 hover:bg-[#282a2c] text-left transition-colors cursor-pointer group"
                     >
                       <GoogleDriveOutlineIcon className="w-4 h-4 text-[#c4c7c5] group-hover:text-white shrink-0" />
                       <span>Add from Drive</span>
                     </button>
 
-                    <div
-                      className="relative"
-                      onMouseEnter={() => setActiveSubmenu('uploads')}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setActiveSubmenu((prev) => (prev === 'uploads' ? null : 'uploads'))}
-                        className={`w-full flex items-center justify-between px-3.5 py-2 hover:bg-[#282a2c] text-left transition-all duration-200 cursor-pointer group ${
-                          activeSubmenu === 'uploads' ? 'bg-[#282a2c] text-white shadow-xs' : ''
-                        }`}
-                      >
-                        <div className="flex items-center gap-3.5">
-                          <MoreHorizontal className="w-4 h-4 text-[#c4c7c5] group-hover:text-white shrink-0" />
-                          <span>More uploads</span>
-                        </div>
-                        <ChevronRight 
-                          className={`w-4 h-4 transition-all duration-300 ease-out shrink-0 ${
-                            activeSubmenu === 'uploads' 
-                              ? 'translate-x-1.5 text-[#8ab4f8] scale-110' 
-                              : 'text-[#9aa0a6] group-hover:translate-x-1.5 group-hover:text-white'
-                          }`} 
-                        />
-                      </button>
-                    </div>
-
-                    <div className="my-1.5 border-t border-[#2d2f33]" />
-
                     <button
                       type="button"
-                      onMouseEnter={() => setActiveSubmenu(null)}
                       onClick={() => {
-                        insertPromptTemplate('Conduct an exhaustive Deep Research investigation with multi-source verified findings on: ');
+                        setShowImportCodeModal(true);
                         setAttachMenuOpen(false);
                       }}
-                      className="w-full flex items-center gap-3.5 px-3.5 py-2 hover:bg-[#282a2c] text-left transition-colors cursor-pointer group"
+                      className="w-full flex items-center gap-3 px-3.5 py-2 hover:bg-[#282a2c] text-left transition-colors cursor-pointer group"
                     >
-                      <DeepResearchAtomIcon className="w-4 h-4 text-[#c4c7c5] group-hover:text-white shrink-0" />
-                      <span>Deep Research</span>
+                      <CodeBracketsIcon className="w-4 h-4 text-[#c4c7c5] group-hover:text-white shrink-0" />
+                      <span>Import code</span>
                     </button>
-
-                    <div
-                      className="relative"
-                      onMouseEnter={() => setActiveSubmenu('tools')}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setActiveSubmenu((prev) => (prev === 'tools' ? null : 'tools'))}
-                        className={`w-full flex items-center justify-between px-3.5 py-2 hover:bg-[#282a2c] text-left transition-all duration-200 cursor-pointer group ${
-                          activeSubmenu === 'tools' ? 'bg-[#282a2c] text-white shadow-xs' : ''
-                        }`}
-                      >
-                        <div className="flex items-center gap-3.5">
-                          <MoreHorizontal className="w-4 h-4 text-[#c4c7c5] group-hover:text-white shrink-0" />
-                          <span>More tools</span>
-                        </div>
-                        <ChevronRight 
-                          className={`w-4 h-4 transition-all duration-300 ease-out shrink-0 ${
-                            activeSubmenu === 'tools' 
-                              ? 'translate-x-1.5 text-[#8ab4f8] scale-110' 
-                              : 'text-[#9aa0a6] group-hover:translate-x-1.5 group-hover:text-white'
-                          }`} 
-                        />
-                      </button>
-                    </div>
                   </div>
-
-                  {activeSubmenu === 'uploads' && (
-                    <div
-                      onMouseEnter={() => setActiveSubmenu('uploads')}
-                      className={`ml-2.5 w-[200px] overflow-y-auto rounded-2xl bg-[#1e1f20] border border-[#3c4043] shadow-[0_20px_50px_rgba(0,0,0,0.9)] py-2 text-[#e3e3e3] text-[13.5px] select-none backdrop-blur-md animate-in fade-in-0 zoom-in-95 slide-in-from-left-3 duration-200 ease-out origin-left ${
-                        isInitialState ? 'max-h-[min(460px,calc(54vh-20px))]' : 'max-h-[min(460px,calc(100vh-140px))]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          photoFileInputRef.current?.click();
-                          setAttachMenuOpen(false);
-                          setActiveSubmenu(null);
-                        }}
-                        className="w-full flex items-center gap-3 px-3.5 py-2 hover:bg-[#282a2c] hover:translate-x-1 text-left transition-all duration-150 cursor-pointer group"
-                      >
-                        <GooglePhotosIcon className="w-4 h-4 text-[#c4c7c5] group-hover:text-white shrink-0 group-hover:scale-110 transition-transform" />
-                        <span>Google Photos</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowImageStudio(true);
-                          insertPromptTemplate('Generate a photorealistic 3D character avatar with expressive facial details and lighting for: ');
-                          setAttachMenuOpen(false);
-                          setActiveSubmenu(null);
-                        }}
-                        className="w-full flex items-center gap-3 px-3.5 py-2 hover:bg-[#282a2c] hover:translate-x-1 text-left transition-all duration-150 cursor-pointer group"
-                      >
-                        <AvatarSmileIcon className="w-4 h-4 text-[#c4c7c5] group-hover:text-white shrink-0 group-hover:scale-110 transition-transform" />
-                        <span>Avatar</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowImportCodeModal(true);
-                          setAttachMenuOpen(false);
-                          setActiveSubmenu(null);
-                        }}
-                        className="w-full flex items-center gap-3 px-3.5 py-2 hover:bg-[#282a2c] hover:translate-x-1 text-left transition-all duration-150 cursor-pointer group"
-                      >
-                        <CodeBracketsIcon className="w-4 h-4 text-[#c4c7c5] group-hover:text-white shrink-0 group-hover:scale-110 transition-transform" />
-                        <span>Import code</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          notebookFileInputRef.current?.click();
-                          setAttachMenuOpen(false);
-                          setActiveSubmenu(null);
-                        }}
-                        className="w-full flex items-center gap-3 px-3.5 py-2 hover:bg-[#282a2c] hover:translate-x-1 text-left transition-all duration-150 cursor-pointer group"
-                      >
-                        <NotebookOutlineIcon className="w-4 h-4 text-[#c4c7c5] group-hover:text-white shrink-0 group-hover:scale-110 transition-transform" />
-                        <span>Notebooks</span>
-                      </button>
-                    </div>
-                  )}
-
-                  {activeSubmenu === 'tools' && (
-                    <div
-                      onMouseEnter={() => setActiveSubmenu('tools')}
-                      className={`ml-2.5 w-[220px] overflow-y-auto rounded-2xl bg-[#1e1f20] border border-[#3c4043] shadow-[0_20px_50px_rgba(0,0,0,0.9)] py-2 text-[#e3e3e3] text-[13.5px] select-none backdrop-blur-md animate-in fade-in-0 zoom-in-95 slide-in-from-left-3 duration-200 ease-out origin-left ${
-                        isInitialState ? 'max-h-[min(460px,calc(54vh-20px))]' : 'max-h-[min(460px,calc(100vh-140px))]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          insertPromptTemplate('Write and execute a self-contained Python script in the sandbox to: ');
-                          setAttachMenuOpen(false);
-                          setActiveSubmenu(null);
-                        }}
-                        className="w-full flex items-center gap-3 px-3.5 py-2 hover:bg-[#282a2c] hover:translate-x-1 text-left transition-all duration-150 cursor-pointer group"
-                      >
-                        <Terminal className="w-4 h-4 text-emerald-400 shrink-0 group-hover:scale-110 transition-transform" />
-                        <span>Python Sandbox</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          insertPromptTemplate('Derive the formal mathematical proof and KaTeX formulas for: ');
-                          setAttachMenuOpen(false);
-                          setActiveSubmenu(null);
-                        }}
-                        className="w-full flex items-center gap-3 px-3.5 py-2 hover:bg-[#282a2c] hover:translate-x-1 text-left transition-all duration-150 cursor-pointer group"
-                      >
-                        <Sigma className="w-4 h-4 text-purple-400 shrink-0 group-hover:scale-110 transition-transform" />
-                        <span>Equation Solver</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          insertPromptTemplate('Search the live web for verified 2026 data regarding: ');
-                          setAttachMenuOpen(false);
-                          setActiveSubmenu(null);
-                        }}
-                        className="w-full flex items-center gap-3 px-3.5 py-2 hover:bg-[#282a2c] hover:translate-x-1 text-left transition-all duration-150 cursor-pointer group"
-                      >
-                        <Globe className="w-4 h-4 text-[#8ab4f8] shrink-0 group-hover:scale-110 transition-transform" />
-                        <span>Live Web Search</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          insertPromptTemplate('Retrieve relevant cross-session vector memories regarding: ');
-                          setAttachMenuOpen(false);
-                          setActiveSubmenu(null);
-                        }}
-                        className="w-full flex items-center gap-3 px-3.5 py-2 hover:bg-[#282a2c] hover:translate-x-1 text-left transition-all duration-150 cursor-pointer group"
-                      >
-                        <Database className="w-4 h-4 text-amber-400 shrink-0 group-hover:scale-110 transition-transform" />
-                        <span>Vector Memory</span>
-                      </button>
-                    </div>
-                  )}
                 </div>
               )}
             </div>
-
-            <Tooltip content="Image studio & ratios" position="top">
-              <button
-                type="button"
-                onClick={() => setShowImageStudio((prev) => !prev)}
-                className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 ml-0.5 ${
-                  showImageStudio
-                    ? 'bg-[#8ab4f8]/20 text-[#8ab4f8]'
-                    : 'hover:bg-[#282a2c] text-[#c4c7c5] hover:text-white'
-                }`}
-                aria-label="Toggle AI Image Studio & Aspect Ratios"
-              >
-                <ImageIcon className="w-5 h-5" />
-              </button>
-            </Tooltip>
 
             <textarea
               ref={textareaRef}
@@ -2986,12 +2481,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </div>
       )}
-
-      <LegalModal
-        isOpen={legalModalOpen}
-        onClose={() => setLegalModalOpen(false)}
-        initialTab={legalModalTab}
-      />
     </div>
   );
 };

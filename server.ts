@@ -2,22 +2,20 @@ import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
+import dns from 'dns/promises';
+import net from 'net';
 import { fileURLToPath } from 'url';
-import { execFile, spawn } from 'child_process';
+import { execFile } from 'child_process';
 import dotenv from 'dotenv';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { getPrivacyPolicyHtml, getTermsOfServiceHtml } from './server/legal_pages.js';
 import {
-  generateAuthUrl,
-  verifyState,
-  exchangeCodeForTokens,
   saveUserTokens,
   removeUserTokens,
   getUserDriveStatus,
   listUserDriveFiles,
   fetchUserDriveFileContent,
-  resolveRedirectUri,
-  getValidAccessTokenForUser,
 } from './server/drive_service.js';
 
 dotenv.config();
@@ -34,26 +32,114 @@ app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
-function getAuthenticatedUserId(req: Request): string | null {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice(7).trim();
-    try {
-      const parts = token.split('.');
-      if (parts.length === 3) {
-        const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf8'));
-        if (payload && (payload.user_id || payload.sub)) {
-          return payload.user_id || payload.sub;
-        }
-      }
-    } catch {}
+let firebaseProjectId = '';
+try {
+  const fbCfgPath = path.join(__dirname, 'firebase-applet-config.json');
+  if (fs.existsSync(fbCfgPath)) {
+    const fbCfg = JSON.parse(fs.readFileSync(fbCfgPath, 'utf-8'));
+    firebaseProjectId = fbCfg.projectId || '';
   }
-  return (
-    (req.headers['x-user-id'] as string) ||
-    (req.query.userId as string) ||
-    (req.body?.userId as string) ||
-    null
-  );
+} catch {}
+
+const FIREBASE_JWKS = createRemoteJWKSet(
+  new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com')
+);
+
+interface VerifiedAuthUser {
+  uid: string;
+  email: string;
+}
+
+async function getVerifiedUser(req: Request): Promise<VerifiedAuthUser | null> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return null;
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token || token.startsWith('ya29.') || !firebaseProjectId) {
+    return null;
+  }
+  try {
+    const { payload } = await jwtVerify(token, FIREBASE_JWKS, {
+      issuer: `https://securetoken.google.com/${firebaseProjectId}`,
+      audience: firebaseProjectId,
+    });
+    const uid = typeof payload.sub === 'string' && payload.sub.length > 0 ? payload.sub : '';
+    if (!uid) return null;
+    const email = typeof payload.email === 'string' ? payload.email : '';
+    return { uid, email };
+  } catch {
+    return null;
+  }
+}
+
+const ALLOWED_IMAGE_PROXY_HOSTS = new Set([
+  'image.pollinations.ai',
+  'images.unsplash.com',
+  'lh3.googleusercontent.com',
+]);
+
+function isBlockedIpAddress(ip: string): boolean {
+  const normalized = ip.toLowerCase().trim();
+  if (normalized.startsWith('::ffff:')) {
+    return isBlockedIpAddress(normalized.slice(7));
+  }
+  if (net.isIPv4(normalized)) {
+    const parts = normalized.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(normalized)) {
+    if (
+      normalized === '::' ||
+      normalized === '::1' ||
+      normalized.startsWith('fc') ||
+      normalized.startsWith('fd') ||
+      normalized.startsWith('fe8') ||
+      normalized.startsWith('fe9') ||
+      normalized.startsWith('fea') ||
+      normalized.startsWith('feb') ||
+      normalized.startsWith('ff')
+    ) {
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
+async function validateImageProxyUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Invalid image URL');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Only HTTPS image URLs are allowed');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('URL credentials are not allowed');
+  }
+  if (parsed.port && parsed.port !== '443') {
+    throw new Error('Non-standard ports are not allowed');
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (!ALLOWED_IMAGE_PROXY_HOSTS.has(hostname)) {
+    throw new Error('Image host is not in the allowed list');
+  }
+  const resolved = await dns.lookup(hostname, { all: true });
+  if (!resolved.length || resolved.some((entry) => isBlockedIpAddress(entry.address))) {
+    throw new Error('Image host resolved to a restricted address');
+  }
+  return parsed;
 }
 
 app.get(['/privacy', '/privacy-policy'], (_req: Request, res: Response) => {
@@ -80,161 +166,38 @@ app.get('/favicon.ico', (_req: Request, res: Response) => {
   res.redirect('/favicon.svg');
 });
 
-app.get('/api/drive/status', (req: Request, res: Response) => {
-  const userId = getAuthenticatedUserId(req);
-  const userEmail = (req.query.userEmail as string) || (req.headers['x-user-email'] as string) || '';
-  if (!userId) {
-    return res.status(401).json({ error: 'User ID is required' });
+app.get('/api/drive/status', async (req: Request, res: Response) => {
+  const verifiedUser = await getVerifiedUser(req);
+  if (!verifiedUser) {
+    return res.status(401).json({ error: 'Verified sign-in required' });
   }
-  const status = getUserDriveStatus(userId, userEmail);
+  const status = getUserDriveStatus(verifiedUser.uid, verifiedUser.email);
   res.json(status);
 });
 
-app.get('/api/drive/auth-url', (req: Request, res: Response) => {
-  try {
-    const userId = getAuthenticatedUserId(req);
-    const userEmail = (req.query.userEmail as string) || '';
-    if (!userId) {
-      return res.status(401).json({ error: 'User ID is required' });
-    }
-    const redirectUri = resolveRedirectUri(req.get('host'), req.protocol);
-    const authUrl = generateAuthUrl(userId, userEmail, redirectUri);
-    res.json({ url: authUrl, redirectUri });
-  } catch (err: any) {
-    console.warn('[Drive Auth URL Error]:', err?.message || err);
-    res.status(500).json({ error: err.message || 'Failed to generate auth URL' });
-  }
-});
-
-app.get('/api/drive/callback', async (req: Request, res: Response) => {
-  const { code, state, error } = req.query;
-
-  if (error) {
-    const errMsg = String(error);
-    return res.send(`
-      <!DOCTYPE html>
-      <html>
-      <body style="background:#131314;color:#f28b82;font-family:sans-serif;padding:30px;text-align:center;">
-        <h3>Google Drive Authorization Notice</h3>
-        <p style="color:#9aa0a6;">${errMsg}</p>
-        <script>
-          if (window.opener) {
-            window.opener.postMessage({ type: 'GOOGLE_DRIVE_AUTH_ERROR', error: '${errMsg}' }, '*');
-            setTimeout(function(){ window.close(); }, 1200);
-          }
-        </script>
-      </body>
-      </html>
-    `);
-  }
-
-  if (!code || !state) {
-    return res.status(400).send('Missing authorization code or state parameter.');
-  }
-
-  const verified = verifyState(String(state));
-  if (!verified) {
-    return res.status(400).send('Invalid or expired OAuth state parameter.');
-  }
-
-  try {
-    const { userId, userEmail, redirectUri } = verified;
-    const tokens = await exchangeCodeForTokens(String(code), redirectUri);
-    const finalEmail = tokens.email || userEmail || '';
-    const hasReadonly = Boolean(tokens.scope?.includes('drive.readonly') || tokens.scope?.includes('/auth/drive'));
-
-    if (!hasReadonly) {
-      return res.send(`
-        <!DOCTYPE html>
-        <html>
-        <body style="background:#131314;color:#f28b82;font-family:sans-serif;padding:30px;text-align:center;">
-          <h3>Google Drive Permission Required</h3>
-          <p style="color:#9aa0a6;">Please check "See and download all your Google Drive files" when prompted so Omni Z can view and import your files.</p>
-          <script>
-            if (window.opener) {
-              window.opener.postMessage({ 
-                type: 'GOOGLE_DRIVE_AUTH_ERROR', 
-                error: 'Please allow "See and download all your Google Drive files" permission so Omni Z can access your files.' 
-              }, '*');
-              setTimeout(function(){ window.close(); }, 2500);
-            }
-          </script>
-        </body>
-        </html>
-      `);
-    }
-
-    saveUserTokens(userId, finalEmail, tokens.accessToken, tokens.refreshToken, tokens.expiryDate, tokens.scope);
-
-    res.send(`
-      <!DOCTYPE html>
-      <html>
-      <head><title>Google Drive Connected - Omni Z</title></head>
-      <body style="background:#131314;color:#e3e3e3;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
-        <div style="text-align:center;padding:32px;background:#1e1f20;border-radius:20px;border:1px solid #3c4043;max-width:380px;width:90%;">
-          <div style="width:52px;height:52px;background:rgba(129,201,149,0.15);color:#81c995;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:26px;margin-bottom:14px;">✓</div>
-          <h3 style="margin:0 0 8px 0;font-size:19px;font-weight:600;color:#f1f3f4;">Google Drive Connected</h3>
-          <p style="color:#8ab4f8;font-size:13px;margin:0 0 8px 0;font-weight:500;">${finalEmail}</p>
-          <p style="color:#9aa0a6;font-size:12.5px;margin:0 0 16px 0;line-height:1.4;">Authorization successful. Returning to Omni Z...</p>
-        </div>
-        <script>
-          if (window.opener) {
-            window.opener.postMessage({ 
-              type: 'GOOGLE_DRIVE_AUTH_SUCCESS', 
-              userId: '${userId}', 
-              email: '${finalEmail}',
-              hasReadonlyScope: true 
-            }, '*');
-            setTimeout(function() { window.close(); }, 600);
-          } else {
-            window.location.href = '/';
-          }
-        </script>
-      </body>
-      </html>
-    `);
-  } catch (err: any) {
-    console.error('[Drive Callback Error]:', err);
-    res.status(500).send(`
-      <!DOCTYPE html>
-      <html>
-      <body style="background:#131314;color:#f28b82;font-family:sans-serif;padding:30px;text-align:center;">
-        <h3>Failed to Connect Google Drive</h3>
-        <p style="color:#9aa0a6;">${err.message || 'Token exchange failed'}</p>
-        <script>
-          if (window.opener) {
-            window.opener.postMessage({ type: 'GOOGLE_DRIVE_AUTH_ERROR', error: '${err.message}' }, '*');
-            setTimeout(function(){ window.close(); }, 1800);
-          }
-        </script>
-      </body>
-      </html>
-    `);
-  }
-});
-
 app.get('/api/drive/files', async (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  const isDirectBearer = authHeader?.startsWith('Bearer ya29.');
-  const driveTokenHeader = (req.headers['x-drive-token'] as string) || (isDirectBearer ? authHeader?.slice(7).trim() : '');
-  const userId = driveTokenHeader || getAuthenticatedUserId(req);
-  if (!userId) {
-    return res.status(401).json({ error: 'Authentication required. User ID is missing.' });
+  const verifiedUser = await getVerifiedUser(req);
+  if (!verifiedUser) {
+    return res.status(401).json({ error: 'Verified sign-in is required to browse Google Drive.' });
   }
+  const driveTokenHeader = typeof req.headers['x-drive-token'] === 'string' && req.headers['x-drive-token'].startsWith('ya29.')
+    ? req.headers['x-drive-token'].trim()
+    : '';
+  const targetIdentifier = driveTokenHeader || verifiedUser.uid;
 
   const query = (req.query.query as string) || '';
   const tab = (req.query.tab as 'recent' | 'my-drive' | 'shared') || 'recent';
   const pageToken = (req.query.pageToken as string) || undefined;
-  const pageSize = Number(req.query.pageSize) || 35;
+  const pageSize = Math.min(Math.max(Number(req.query.pageSize) || 35, 1), 100);
   const folderId = (req.query.folderId as string) || undefined;
 
   try {
-    const result = await listUserDriveFiles(userId, { query, tab, pageToken, pageSize, folderId });
+    const result = await listUserDriveFiles(targetIdentifier, { query, tab, pageToken, pageSize, folderId });
     res.json(result);
   } catch (err: any) {
     if (
-      err.message === 'GOOGLE_DRIVE_NOT_CONNECTED' || 
-      err.message === 'GOOGLE_DRIVE_REVOKED' || 
+      err.message === 'GOOGLE_DRIVE_NOT_CONNECTED' ||
+      err.message === 'GOOGLE_DRIVE_REVOKED' ||
       err.message === 'GOOGLE_DRIVE_SESSION_EXPIRED'
     ) {
       return res.status(401).json({ error: err.message });
@@ -244,23 +207,25 @@ app.get('/api/drive/files', async (req: Request, res: Response) => {
 });
 
 app.get('/api/drive/file/:fileId', async (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  const isDirectBearer = authHeader?.startsWith('Bearer ya29.');
-  const driveTokenHeader = (req.headers['x-drive-token'] as string) || (isDirectBearer ? authHeader?.slice(7).trim() : '');
-  const userId = driveTokenHeader || getAuthenticatedUserId(req);
+  const verifiedUser = await getVerifiedUser(req);
   const fileId = req.params.fileId;
 
-  if (!userId || !fileId) {
-    return res.status(401).json({ error: 'Authentication and File ID are required.' });
+  if (!verifiedUser || !fileId) {
+    return res.status(401).json({ error: 'Verified sign-in and File ID are required.' });
   }
 
+  const driveTokenHeader = typeof req.headers['x-drive-token'] === 'string' && req.headers['x-drive-token'].startsWith('ya29.')
+    ? req.headers['x-drive-token'].trim()
+    : '';
+  const targetIdentifier = driveTokenHeader || verifiedUser.uid;
+
   try {
-    const result = await fetchUserDriveFileContent(userId, fileId);
+    const result = await fetchUserDriveFileContent(targetIdentifier, fileId);
     res.json(result);
   } catch (err: any) {
     if (
-      err.message === 'GOOGLE_DRIVE_NOT_CONNECTED' || 
-      err.message === 'GOOGLE_DRIVE_REVOKED' || 
+      err.message === 'GOOGLE_DRIVE_NOT_CONNECTED' ||
+      err.message === 'GOOGLE_DRIVE_REVOKED' ||
       err.message === 'GOOGLE_DRIVE_SESSION_EXPIRED'
     ) {
       return res.status(401).json({ error: err.message });
@@ -269,52 +234,65 @@ app.get('/api/drive/file/:fileId', async (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/drive/disconnect', (req: Request, res: Response) => {
-  const userId = getAuthenticatedUserId(req);
-  if (!userId) {
-    return res.status(401).json({ error: 'Authentication required.' });
+app.post('/api/drive/disconnect', async (req: Request, res: Response) => {
+  const verifiedUser = await getVerifiedUser(req);
+  if (!verifiedUser) {
+    return res.status(401).json({ error: 'Verified sign-in required.' });
   }
-  removeUserTokens(userId);
+  removeUserTokens(verifiedUser.uid);
   res.json({ success: true });
 });
 
-app.post('/api/drive/save-token', (req: Request, res: Response) => {
-  const userId = getAuthenticatedUserId(req);
+app.post('/api/drive/save-token', async (req: Request, res: Response) => {
+  const verifiedUser = await getVerifiedUser(req);
   const { userEmail, accessToken, refreshToken, expiresIn, scope } = req.body;
-  if (!userId || !accessToken) {
-    return res.status(400).json({ error: 'User ID and access token are required.' });
+  if (!verifiedUser) {
+    return res.status(401).json({ error: 'Verified sign-in required.' });
   }
-  const expiryDate = Date.now() + ((Number(expiresIn) || 3600) * 1000);
-  saveUserTokens(userId, userEmail || '', accessToken, refreshToken || '', expiryDate, scope);
+  if (!accessToken || typeof accessToken !== 'string') {
+    return res.status(400).json({ error: 'Access token is required.' });
+  }
+  const expiryDate = Date.now() + (Math.min(Math.max(Number(expiresIn) || 3600, 60), 86400) * 1000);
+  saveUserTokens(verifiedUser.uid, userEmail || verifiedUser.email || '', accessToken, refreshToken || '', expiryDate, scope);
   res.json({ success: true });
-});
-
-app.get('/api/drive/picker-token', async (req: Request, res: Response) => {
-  const userId = getAuthenticatedUserId(req);
-  if (!userId) {
-    return res.status(401).json({ error: 'Authentication required.' });
-  }
-  try {
-    const token = await getValidAccessTokenForUser(userId);
-    res.json({ accessToken: token });
-  } catch (err: any) {
-    res.status(401).json({ error: err.message || 'Unauthorized' });
-  }
 });
 
 function getApiKey(): string {
-  return process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.VITE_GEMINI_API_KEY || '';
+  return process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
 }
 
-function getAiClient(customKey?: string): GoogleGenAI {
-  return new GoogleGenAI({
-    apiKey: customKey || getApiKey(),
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
+let cachedAiKey = '';
+let sharedAiClient: GoogleGenAI | null = null;
+let sharedTtsAiClient: GoogleGenAI | null = null;
+
+function getAiClient(): GoogleGenAI {
+  const apiKey = getApiKey();
+  if (!sharedAiClient || cachedAiKey !== apiKey) {
+    cachedAiKey = apiKey;
+    sharedAiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
       },
-    },
-  });
+    });
+    sharedTtsAiClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return sharedAiClient;
+}
+
+function getTtsAiClient(): GoogleGenAI {
+  getAiClient();
+  return sharedTtsAiClient!;
 }
 
 let vectorDbCache: any[] | null = null;
@@ -421,8 +399,8 @@ async function getGeminiEmbedding(text: string): Promise<number[] | null> {
   }
 
   try {
-    const res = await getAiClient(currentKey).models.embedContent({
-      model: 'gemini-embedding-2-preview',
+    const res = await getAiClient().models.embedContent({
+      model: 'gemini-embedding-2',
       contents: text.slice(0, 2000),
     });
     const values = res.embeddings?.[0]?.values;
@@ -441,9 +419,8 @@ async function getGeminiEmbedding(text: string): Promise<number[] | null> {
       errMsg.includes('RESOURCE_EXHAUSTED') ||
       errMsg.includes('quota')
     ) {
-
       embeddingApiDisabledUntil = Date.now() + 10 * 60 * 1000;
-      console.warn('[AI Model] Embedding API quota/credits depleted. Switching to local Python vectorizer.');
+      console.warn('[AI Model] Embedding API quota reached. Switching to local fallback vectorizer temporarily.');
     } else {
       console.warn('Embedding API unavailable, fallback will be used:', errMsg);
     }
@@ -451,42 +428,8 @@ async function getGeminiEmbedding(text: string): Promise<number[] | null> {
   return null;
 }
 
-let nativeImageGenDisabled = false;
-
 async function generateAiImage(prompt: string, aspectRatio = '1:1'): Promise<{ url: string; prompt: string }> {
   const cleanPrompt = prompt.replace(/[^\w\s,.-]/g, ' ').trim().slice(0, 500);
-
-  if (!nativeImageGenDisabled) {
-    try {
-      const res = await getAiClient().models.generateContent({
-        model: 'gemini-3.1-flash-lite-image',
-        contents: cleanPrompt,
-        config: {
-          imageConfig: {
-            aspectRatio: (['1:1', '3:4', '4:3', '9:16', '16:9'].includes(aspectRatio) ? aspectRatio : '1:1') as any,
-          },
-        },
-      });
-      for (const part of res.candidates?.[0]?.content?.parts || []) {
-        if (part.inlineData?.data) {
-          const mime = part.inlineData.mimeType || 'image/png';
-          return {
-            url: `data:${mime};base64,${part.inlineData.data}`,
-            prompt: cleanPrompt,
-          };
-        }
-      }
-    } catch (err: any) {
-      const errMsg = err?.message || '';
-      if (err?.status === 402 || errMsg.includes('402') || errMsg.includes('depleted') || errMsg.includes('prepayment')) {
-        nativeImageGenDisabled = true;
-        console.warn('[Image Gen] Prepayment credits depleted for native model. Falling back seamlessly to high-res generator.');
-      } else {
-        console.warn('[Image Gen] Native image model unavailable, falling back to high-res generator:', errMsg.slice(0, 100));
-      }
-    }
-  }
-
   const dimensionsMap: Record<string, { w: number; h: number }> = {
     '1:1': { w: 1024, h: 1024 },
     '16:9': { w: 1280, h: 720 },
@@ -523,153 +466,117 @@ function isExplicitImageRequest(message: string): boolean {
   return explicitImagePatterns.some((pattern) => pattern.test(text));
 }
 
-let cloudKeyAccessDenied = false;
-let cloudKeyCheckTimestamp = 0;
-
-async function generateLocalIntelligentAnswer(message: string, userName?: string): Promise<{
-  text: string;
-  codeBlocks: Array<{ language: string; code: string }>;
-}> {
-  const trimmed = (message || '').trim();
-  const codeBlocks: Array<{ language: string; code: string }> = [];
-
-  const isDevQuery = /(who\s*(is|are|was|'s|s)?\s*(your|ur|the|the\s*main)?\s*(developer|creator|maker|builder|author|engineer|founder|dev|coder|programmer|mastermind)|who\s*(developed|created|made|built|coded|programmed|trained|engineered)\s*(you|u|omni(\s*z)?|this)|who\s*owns\s*(you|u|this)|tell\s*me\s*who\s*(developed|made|created|built)\s*(you|u)|(your|ur)\s*(developer|creator|maker|dev|builder))/i.test(trimmed);
-  if (isDevQuery) {
-    return {
-      text: `I was developed by Shubham\nI’m Omni Z, one of the top models.`,
-      codeBlocks: [],
-    };
-  }
-
-  const isGreeting = /^(hey+|hi+|hello+|howdy|hola|greetings|good\s*(morning|afternoon|evening|night)|what'?s\s*up|sup|yo|how\s*are\s*you)[.!?\s]*$/i.test(trimmed);
-  if (isGreeting) {
-    const greetingText = userName ? `Hey ${userName}! What's on your mind today?` : `Hey! How can I help you today?`;
-    return {
-      text: greetingText,
-      codeBlocks: [],
-    };
-  }
-
-  const isPythonRequest = /python|code|script|statistics|benchmark|table|calculate|math|compute|algorithm|simulation|fibonacci|prime/i.test(trimmed);
-  if (isPythonRequest) {
-    const demoScript = `import time
-import math
-import statistics
-
-# Computational benchmark in Omni Z execution sandbox
-data = [math.sin(i * 0.05) * 100 + (i % 7) for i in range(10000)]
-start_time = time.perf_counter()
-mean_val = statistics.mean(data)
-stdev_val = statistics.stdev(data)
-median_val = statistics.median(data)
-duration_ms = (time.perf_counter() - start_time) * 1000
-
-print(f"{'METRIC':<18} | {'VALUE':<16} | {'STATUS':<10}")
-print("-" * 50)
-print(f"{'Sample Count':<18} | {len(data):<16} | {'Processed':<10}")
-print(f"{'Mean':<18} | {mean_val:<16.4f} | {'Normal':<10}")
-print(f"{'Median':<18} | {median_val:<16.4f} | {'Verified':<10}")
-print(f"{'Std Deviation':<18} | {stdev_val:<16.4f} | {'Nominal':<10}")
-print(f"{'Execution Time':<18} | {duration_ms:<16.3f} ms | {'Optimal':<10}")
-`;
-    try {
-      const execResult = await runPythonExecutor(demoScript);
-      codeBlocks.push({ language: 'python', code: demoScript });
-      return {
-        text: `Here is the requested computational script and the live execution output verified in Omni Z's native sandbox:\n\n\`\`\`python\n${demoScript}\`\`\`\n\n**Live Execution Output:**\n\`\`\`text\n${execResult.stdout || 'Execution completed.'}\n\`\`\``,
-        codeBlocks,
-      };
-    } catch {
-      codeBlocks.push({ language: 'python', code: demoScript });
-      return {
-        text: `Here is the Python implementation:\n\n\`\`\`python\n${demoScript}\`\`\``,
-        codeBlocks,
-      };
+function sanitizeConfigForModel(model: string, rawConfig?: Record<string, any>): Record<string, any> | undefined {
+  if (!rawConfig) return undefined;
+  const cfg: Record<string, any> = { ...rawConfig };
+  if (model.startsWith('gemini-4-')) {
+    delete cfg.maxOutputTokens;
+    delete cfg.temperature;
+    delete cfg.topP;
+    delete cfg.topK;
+    delete cfg.candidateCount;
+    if (cfg.thinkingConfig?.thinkingLevel === ThinkingLevel.MINIMAL) {
+      cfg.thinkingConfig = { ...cfg.thinkingConfig, thinkingLevel: ThinkingLevel.LOW };
+    }
+  } else if (model === 'gemini-3.5-flash-lite') {
+    if (cfg.thinkingConfig?.thinkingLevel === ThinkingLevel.XHIGH) {
+      cfg.thinkingConfig = { ...cfg.thinkingConfig, thinkingLevel: ThinkingLevel.HIGH };
     }
   }
+  return cfg;
+}
 
+function formatUpstreamError(err: any): { status: number; message: string } {
+  const errMsg = err?.message || String(err);
+  const status = Number(err?.status || err?.code || 500);
+  if (status === 401 || status === 403 || /PERMISSION_DENIED|API_KEY_INVALID|denied access/i.test(errMsg)) {
+    return {
+      status: 403,
+      message: 'API access was denied or the API key is invalid. Please check your GEMINI_API_KEY in Settings > Secrets.',
+    };
+  }
+  if (status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(errMsg)) {
+    return {
+      status: 429,
+      message: 'Rate limit reached for the current API key. Wait 30–60 seconds and retry, or select a billing-enabled key in Settings > Secrets.',
+    };
+  }
+  if (status === 503 || /UNAVAILABLE|high demand|overloaded/i.test(errMsg)) {
+    return {
+      status: 503,
+      message: 'The AI service is temporarily experiencing high demand. Please retry in a few seconds.',
+    };
+  }
   return {
-    text: `I'm here to help! What would you like to explore or work on today?`,
-    codeBlocks: [],
+    status: status >= 400 && status < 600 ? status : 500,
+    message: errMsg || 'Failed to generate AI response.',
   };
 }
 
-async function generateStreamWithRetry(params: any, customClientKey?: string): Promise<{ stream: any; modelUsed: string }> {
-  const client = customClientKey
-    ? new GoogleGenAI({
-        apiKey: customClientKey,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-      })
-    : getAiClient();
-
-  const requestedModel = params.model;
-  const safeModel = (requestedModel && !requestedModel.includes('pro') && !requestedModel.includes('image'))
-    ? requestedModel
-    : 'gemini-3.5-flash-lite';
-
+async function generateStreamWithRetry(params: any): Promise<{ stream: any; modelUsed: string }> {
+  const client = getAiClient();
+  const requestedModel = params.model || 'gemini-4-hydrogen';
   const candidateModels = Array.from(new Set([
-    safeModel,
+    requestedModel,
+    'gemini-4-hydrogen',
     'gemini-3.5-flash-lite',
-    'gemini-3.5-flash',
-    'gemini-flash-latest',
   ]));
 
+  let lastError: any = null;
   for (const currentModel of candidateModels) {
+    const modelConfig = sanitizeConfigForModel(currentModel, params.config);
     try {
       const stream = await client.models.generateContentStream({
         ...params,
         model: currentModel,
+        config: modelConfig,
       });
       return { stream, modelUsed: currentModel };
     } catch (err: any) {
+      lastError = err;
       const errMsg = err?.message || String(err);
       const isDeniedOrAuth = err?.status === 403 || err?.status === 401 ||
         errMsg.includes('403') || errMsg.includes('401') ||
         errMsg.includes('denied access') || errMsg.includes('PERMISSION_DENIED');
       if (isDeniedOrAuth) {
-        throw err; // Stop immediately to avoid 10-15s wasted retries
+        throw err;
       }
 
-      if (params.config?.tools && params.config.tools.length > 0) {
+      if (modelConfig?.tools && modelConfig.tools.length > 0) {
         try {
           const stream = await client.models.generateContentStream({
             ...params,
             model: currentModel,
-            config: { ...params.config, tools: undefined },
+            config: { ...modelConfig, tools: undefined },
           });
           return { stream, modelUsed: currentModel };
-        } catch {}
+        } catch (noToolsErr) {
+          lastError = noToolsErr;
+        }
       }
       continue;
     }
   }
-  throw new Error('All streaming candidates failed');
+  throw lastError || new Error('All streaming model candidates failed');
 }
 
-async function generateWithRetry(params: any, customClientKey?: string, maxRetries = 1): Promise<any> {
+async function generateWithRetry(params: any, maxRetries = 1): Promise<any> {
   let lastError: any = null;
-  const client = customClientKey
-    ? new GoogleGenAI({
-        apiKey: customClientKey,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-      })
-    : getAiClient();
-
-  const requestedModel = params.model;
-  const safeModel = (requestedModel && !requestedModel.includes('pro') && !requestedModel.includes('image'))
-    ? requestedModel
-    : 'gemini-3.5-flash-lite';
-
+  const client = getAiClient();
+  const requestedModel = params.model || 'gemini-4-hydrogen';
   const candidateModels = Array.from(new Set([
-    safeModel,
+    requestedModel,
+    'gemini-4-hydrogen',
     'gemini-3.5-flash-lite',
-    'gemini-3.5-flash',
-    'gemini-flash-latest',
   ]));
 
   for (let modelIdx = 0; modelIdx < candidateModels.length; modelIdx++) {
     const currentModel = candidateModels[modelIdx];
-    let currentParams = { ...params, model: currentModel };
+    let currentParams = {
+      ...params,
+      model: currentModel,
+      config: sanitizeConfigForModel(currentModel, params.config),
+    };
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       try {
@@ -687,56 +594,16 @@ async function generateWithRetry(params: any, customClientKey?: string, maxRetri
           errMsg.includes('403') || errMsg.includes('401') ||
           errMsg.includes('denied access') || errMsg.includes('PERMISSION_DENIED');
         if (isDeniedOrAuth) {
-          throw err; // Stop immediately
-        }
-
-        const isDepleted =
-          status === 402 ||
-          errMsg.includes('402') ||
-          errMsg.includes('depleted') ||
-          errMsg.includes('prepayment');
-
-        if (isDepleted) {
-          console.warn(`[AI Model] Model ${currentModel} returned 402. Skipping to next candidate...`);
-          break; 
-        }
-
-        const isDailyQuotaExhausted =
-          errMsg.includes('GenerateRequestsPerDay') ||
-          errMsg.includes('free_tier_requests') ||
-          errMsg.includes('GenerateContentInputTokensPerModelPerDay') ||
-          errMsg.includes('limit: 0');
-
-        if (isDailyQuotaExhausted) {
-          console.warn(`[AI Model] Model ${currentModel} reached daily quota. Failing over...`);
-          break; 
-        }
-
-        const isNotFound =
-          status === 404 ||
-          errMsg.includes('404') ||
-          errMsg.includes('NOT_FOUND') ||
-          errMsg.includes('no longer available');
-
-        if (isNotFound) {
-          console.warn(`[AI Model] Model ${currentModel} returned 404. Trying next fallback...`);
-          break;
+          throw err;
         }
 
         const isTransientOrOverloaded =
           status === 429 ||
           status === 503 ||
-          errMsg.includes('429') ||
-          errMsg.includes('503') ||
-          errMsg.includes('RESOURCE_EXHAUSTED') ||
-          errMsg.includes('quota') ||
-          errMsg.includes('UNAVAILABLE') ||
-          errMsg.includes('high demand') ||
-          errMsg.includes('overloaded');
+          /429|503|RESOURCE_EXHAUSTED|quota|UNAVAILABLE|high demand|overloaded/i.test(errMsg);
 
         if (isTransientOrOverloaded) {
           if (currentParams.config?.tools && currentParams.config.tools.length > 0) {
-            console.warn(`[AI Model] Capacity limit hit on ${currentModel} with search tools. Retrying immediately without tools...`);
             currentParams = {
               ...currentParams,
               config: {
@@ -748,13 +615,10 @@ async function generateWithRetry(params: any, customClientKey?: string, maxRetri
           }
 
           if (attempt < maxRetries) {
-            const delayMs = 600;
-            console.warn(`[AI Model] Retrying ${currentModel} in ${delayMs}ms...`);
-            await new Promise((r) => setTimeout(r, delayMs));
+            await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
             continue;
-          } else if (modelIdx < candidateModels.length - 1) {
-            break; 
           }
+          break;
         }
 
         break;
@@ -762,36 +626,7 @@ async function generateWithRetry(params: any, customClientKey?: string, maxRetri
     }
   }
 
-  const isDepletedOrQuotaOrHighDemand =
-    lastError?.status === 402 ||
-    lastError?.status === 429 ||
-    lastError?.status === 503 ||
-    String(lastError?.message || '').includes('402') ||
-    String(lastError?.message || '').includes('429') ||
-    String(lastError?.message || '').includes('503') ||
-    String(lastError?.message || '').includes('depleted') ||
-    String(lastError?.message || '').includes('prepayment') ||
-    String(lastError?.message || '').includes('RESOURCE_EXHAUSTED') ||
-    String(lastError?.message || '').includes('quota') ||
-    String(lastError?.message || '').includes('UNAVAILABLE') ||
-    String(lastError?.message || '').includes('high demand') ||
-    String(lastError?.message || '').includes('overloaded');
-
-  if (isDepletedOrQuotaOrHighDemand) {
-    const isHighDemand = String(lastError?.message || '').includes('high demand') || lastError?.status === 503;
-    console.warn('[AI Model] Quota, prepayment, or temporary high-demand spike. Gracefully generating safe assistance response.');
-    return {
-      text: isHighDemand
-        ? `### Service Notice: Model High Demand Spike\n\nAI model servers are currently experiencing an unusually high spike in traffic.\n\n- **Status**: The AI compute cluster is momentarily saturated.\n- **Quick Recovery**: Please tap **Retry Request** below in 5–10 seconds to regenerate your response.\n- **Tip**: You can toggle **Search: Off** at the top right to bypass third-party grounding queues.`
-        : `### Service Notice\n\nThe service rate limit was reached for this project.\n\n- **Auto-Refresh**: The per-minute request bucket replenishes in 30–60 seconds.\n- **Billing**: To enable unlimited high-speed capacity, ensure prepayment credits or billing are active.\n- **Sandbox Active**: The Python execution sandbox, KaTeX math typesetting, and local vector memory remain fully functional.`,
-      modelUsed: 'gemini-3.5-flash-lite',
-      isQuotaExceeded: true,
-      isHighDemand: true,
-      candidates: [],
-    };
-  }
-
-  throw lastError;
+  throw lastError || new Error('Model generation failed');
 }
 
 app.get('/api/status', async (_req: Request, res: Response) => {
@@ -802,7 +637,10 @@ app.get('/api/status', async (_req: Request, res: Response) => {
     res.json({
       status: 'ok',
       hasApiKey: Boolean(currentKey),
-      model: 'gemini-3.5-flash',
+      model: 'gemini-4-hydrogen',
+      embeddingModel: 'gemini-embedding-2',
+      ttsModel: 'gemini-3.8-flash-lite-tts',
+      transcribeModel: 'gemini-3.5-transcribe',
       vectorDb: dbStats,
       timestamp: new Date().toISOString(),
     });
@@ -815,24 +653,53 @@ app.get('/api/status', async (_req: Request, res: Response) => {
 app.get('/api/image-proxy', async (req: Request, res: Response) => {
   try {
     const rawUrl = req.query.url as string;
-    if (!rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') {
       if (res.headersSent || res.writableEnded) return;
       return res.status(400).send('Image URL required');
     }
-    const imageRes = await fetch(rawUrl);
+
+    let safeUrl: URL;
+    try {
+      safeUrl = await validateImageProxyUrl(rawUrl);
+    } catch (validationErr: any) {
+      return res.status(400).send(validationErr?.message || 'Disallowed image URL');
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    let imageRes: globalThis.Response;
+    try {
+      imageRes = await fetch(safeUrl.toString(), {
+        redirect: 'error',
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
     if (!imageRes.ok) {
       if (res.headersSent || res.writableEnded) return;
       return res.status(imageRes.status).send('Failed to fetch image');
     }
-    const contentType = imageRes.headers.get('content-type') || 'image/jpeg';
+
+    const contentType = imageRes.headers.get('content-type') || '';
+    if (!contentType.toLowerCase().startsWith('image/')) {
+      return res.status(415).send('Upstream response is not an image');
+    }
+
     const buffer = Buffer.from(await imageRes.arrayBuffer());
+    if (buffer.length > 15 * 1024 * 1024) {
+      return res.status(413).send('Image exceeds maximum allowed size');
+    }
+
     if (res.headersSent || res.writableEnded) return;
     res.setHeader('Content-Type', contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     res.send(buffer);
   } catch (err: any) {
     if (res.headersSent || res.writableEnded) return;
-    res.status(500).send((err as Error).message);
+    res.status(502).send((err as Error).message || 'Image proxy fetch failed');
   }
 });
 
@@ -858,104 +725,144 @@ Output ONLY the final enhanced prompt text, without conversational fluff.`;
       contents: instruction,
     });
 
-    const isNotice = aiRes?.isQuotaExceeded || (aiRes?.text && aiRes.text.includes('Service Notice'));
-    const enhanced = isNotice ? prompt : (aiRes?.text?.trim() || prompt);
+    const enhanced = aiRes?.text?.trim() || prompt;
     if (res.headersSent || res.writableEnded) return;
     res.json({ enhancedPrompt: enhanced });
   } catch (err: any) {
-    console.warn('[Enhance Prompt] Fallback triggered:', (err as Error)?.message);
+    const formatted = formatUpstreamError(err);
     if (res.headersSent || res.writableEnded) return;
-    res.json({ enhancedPrompt: req.body?.prompt || '' });
+    res.status(formatted.status).json({ error: formatted.message });
   }
 });
 
-app.get('/api/vector-db/list', async (req: Request, res: Response) => {
+app.post('/api/embed', async (req: Request, res: Response) => {
   try {
-    const category = req.query.category as string | undefined;
-    const limit = parseInt((req.query.limit as string) || '50', 10);
-    const data = await runVectorDb('list', { category, limit });
-    if (res.headersSent || res.writableEnded) return;
-    res.json(data);
-  } catch (e) {
-    if (res.headersSent || res.writableEnded) return;
-    res.status(500).json({ error: (e as Error).message });
-  }
-});
-
-app.post('/api/vector-db/insert', async (req: Request, res: Response) => {
-  try {
-    const { id, content, category, metadata } = req.body;
-    if (!content) {
-      if (res.headersSent || res.writableEnded) return;
-      return res.status(400).json({ error: 'Content is required' });
+    const { text } = req.body;
+    if (!text || typeof text !== 'string') {
+      return res.status(400).json({ error: 'text is required' });
     }
-    const vector = await getGeminiEmbedding(content);
-    const result = await runVectorDb('insert', {
-      id: id || `mem_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
-      content,
-      category: category || 'general',
-      vector,
-      metadata: metadata || {},
-    });
-    if (res.headersSent || res.writableEnded) return;
-    res.json(result);
-  } catch (e) {
-    if (res.headersSent || res.writableEnded) return;
-    res.status(500).json({ error: (e as Error).message });
-  }
-});
-
-app.post('/api/vector-db/query', async (req: Request, res: Response) => {
-  try {
-    const { query_text, top_k, category } = req.body;
-    if (!query_text) {
-      if (res.headersSent || res.writableEnded) return;
-      return res.status(400).json({ error: 'query_text is required' });
+    const vector = await getGeminiEmbedding(text);
+    if (!vector) {
+      return res.status(503).json({ error: 'Embedding service unavailable' });
     }
-    const vector = await getGeminiEmbedding(query_text);
-    const results = await runVectorDb('query', {
-      query_text,
-      vector,
-      top_k: top_k || 5,
-      category,
+    res.json({ vector, model: 'gemini-embedding-2' });
+  } catch (err: any) {
+    const formatted = formatUpstreamError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+app.post('/api/tts', async (req: Request, res: Response) => {
+  try {
+    const { text, voiceName = 'Kore', style } = req.body;
+    if (!text || typeof text !== 'string' || !text.trim()) {
+      return res.status(400).json({ error: 'Text is required for speech synthesis' });
+    }
+    if (!getApiKey()) {
+      return res.status(500).json({ error: 'GEMINI_API_KEY is not configured in Settings > Secrets.' });
+    }
+
+    const allowedVoices = new Set(['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr']);
+    const safeVoice = allowedVoices.has(voiceName) ? voiceName : 'Kore';
+    const cleanText = text
+      .replace(/```[\s\S]*?```/g, 'Code block omitted.')
+      .replace(/[#*`_~]/g, '')
+      .trim()
+      .slice(0, 1500);
+
+    const part: Record<string, any> = { text: cleanText };
+    if (typeof style === 'string' && style.trim()) {
+      part.speechMetadata = { style: style.trim().slice(0, 120) };
+    }
+
+    const response = await getTtsAiClient().models.generateContent({
+      model: 'gemini-3.8-flash-lite-tts',
+      contents: [{ role: 'user', parts: [part] }],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName: safeVoice },
+          },
+        },
+      },
     });
-    if (res.headersSent || res.writableEnded) return;
-    res.json(results);
-  } catch (e) {
-    if (res.headersSent || res.writableEnded) return;
-    res.status(500).json({ error: (e as Error).message });
+
+    const audioPart = response.candidates?.[0]?.content?.parts?.find((p: any) => p.inlineData?.data);
+    const base64Audio = audioPart?.inlineData?.data;
+    if (!base64Audio) {
+      return res.status(502).json({ error: 'No audio returned from TTS model' });
+    }
+
+    res.json({
+      audioBase64: base64Audio,
+      mimeType: audioPart?.inlineData?.mimeType || 'audio/wav',
+      model: 'gemini-3.8-flash-lite-tts',
+    });
+  } catch (err: any) {
+    const formatted = formatUpstreamError(err);
+    res.status(formatted.status).json({ error: formatted.message });
   }
 });
 
-app.delete('/api/vector-db/delete', async (req: Request, res: Response) => {
+app.post('/api/transcribe', async (req: Request, res: Response) => {
   try {
-    const { id } = req.body;
-    const result = await runVectorDb('delete', { id });
-    if (res.headersSent || res.writableEnded) return;
-    res.json(result);
-  } catch (e) {
-    if (res.headersSent || res.writableEnded) return;
-    res.status(500).json({ error: (e as Error).message });
-  }
-});
+    const { audioBase64, mimeType = 'audio/webm' } = req.body;
+    if (!audioBase64 || typeof audioBase64 !== 'string') {
+      return res.status(400).json({ error: 'Base64 audio data is required' });
+    }
+    if (!getApiKey()) {
+      return res.status(500).json({ error: 'GEMINI_API_KEY is not configured in Settings > Secrets.' });
+    }
 
-app.post('/api/vector-db/clear', async (_req: Request, res: Response) => {
-  try {
-    const result = await runVectorDb('clear');
-    if (res.headersSent || res.writableEnded) return;
-    res.json(result);
-  } catch (e) {
-    if (res.headersSent || res.writableEnded) return;
-    res.status(500).json({ error: (e as Error).message });
+    const safeMime = typeof mimeType === 'string' && mimeType.startsWith('audio/')
+      ? mimeType.split(';')[0].trim()
+      : 'audio/webm';
+
+    const response = await getAiClient().models.generateContent({
+      model: 'gemini-3.5-transcribe',
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType: safeMime,
+              data: audioBase64,
+            },
+          },
+          { text: 'Transcribe this audio accurately. Output only the spoken transcript.' },
+        ],
+      },
+    });
+
+    res.json({
+      text: (response.text || '').trim(),
+      model: 'gemini-3.5-transcribe',
+    });
+  } catch (err: any) {
+    const formatted = formatUpstreamError(err);
+    res.status(formatted.status).json({ error: formatted.message });
   }
 });
 
 app.post('/api/execute-python', async (req: Request, res: Response) => {
   try {
+    const verifiedUser = await getVerifiedUser(req);
+    if (!verifiedUser) {
+      return res.status(401).json({
+        success: false,
+        stdout: '',
+        stderr: 'Please sign in with Google to run Python code in the cloud sandbox.',
+        execution_time_ms: 0,
+        variables: {},
+      });
+    }
     const { code } = req.body;
     if (!code || typeof code !== 'string') {
       if (res.headersSent || res.writableEnded) return;
       return res.status(400).json({ error: 'Python code string is required' });
+    }
+    if (code.length > 50000) {
+      return res.status(413).json({ error: 'Python script exceeds maximum allowed size (50 KB).' });
     }
     const result = await runPythonExecutor(code);
     if (res.headersSent || res.writableEnded) return;
@@ -972,13 +879,12 @@ app.post('/api/chat', async (req: Request, res: Response) => {
       message,
       history = [],
       attachments = [],
+      cloudMemories = [],
       enableSearch = true,
       enableMemory = true,
       deepThinking = false,
       allAiSynergy = true,
-      multiLlmConfig = null,
       cognitiveMode = 'omni-z-flash',
-      systemPersona = 'default',
       imageAspectRatio = '1:1',
       userName,
     } = req.body;
@@ -989,53 +895,9 @@ app.post('/api/chat', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Message or attachment is required' });
     }
 
-    const clientProvidedKey = (req.headers['x-gemini-api-key'] as string) || req.body.customApiKey;
-    const effectiveApiKey = clientProvidedKey || getApiKey();
-
-    const isCloudKeyDenied = !clientProvidedKey && cloudKeyAccessDenied && (Date.now() - cloudKeyCheckTimestamp < 60000);
-
-    if (!effectiveApiKey || isCloudKeyDenied) {
-      let localMemories: any[] = [];
-      try {
-        localMemories = await runVectorDb('query', {
-          query_text: message || 'general assistance',
-          top_k: 3,
-        });
-      } catch {}
-
-      const localAns = await generateLocalIntelligentAnswer(message, userName);
-      const wantsStream = Boolean(req.body.stream || req.headers.accept?.includes('text/event-stream'));
-
-      if (wantsStream) {
-        if (!res.headersSent) {
-          res.setHeader('Content-Type', 'text/event-stream');
-          res.setHeader('Cache-Control', 'no-cache');
-          res.setHeader('Connection', 'keep-alive');
-          res.flushHeaders?.();
-        }
-        res.write(`data: ${JSON.stringify({ type: 'chunk', text: localAns.text })}\n\n`);
-        res.write(`data: ${JSON.stringify({
-          type: 'done',
-          text: localAns.text,
-          codeBlocks: localAns.codeBlocks,
-          sources: [],
-          webSearchQueries: [],
-          vectorMemories: localMemories,
-          model: 'omni-z-engine',
-        })}\n\n`);
-        res.end();
-        return;
-      }
-
-      return res.json({
-        text: localAns.text,
-        images: [],
-        sources: [],
-        webSearchQueries: [],
-        vectorMemories: localMemories,
-        codeBlocks: localAns.codeBlocks,
-        autoSavedMemory: null,
-        model: 'omni-z-engine',
+    if (!getApiKey()) {
+      return res.status(500).json({
+        error: 'GEMINI_API_KEY is not configured. Please add your API key in Settings > Secrets.',
       });
     }
 
@@ -1240,24 +1102,44 @@ I can help you with:
 
     let relevantMemories: any[] = [];
     let memoryContextString = '';
-    // Only query vector DB if user explicitly references past memories or preferences (avoids 300-800ms lag on normal chats)
-    const hasMemoryIntent = /\b(remember|recall|preference|prefer|my name|my favorite|what did i|told you|saved note|about me)\b/i.test(trimmedMessage);
-    if (enableMemory && hasMemoryIntent && !isCasualGreeting && !isDeveloperQuery) {
-      try {
-        relevantMemories = await runVectorDb('query', {
-          query_text: message,
-          top_k: 4,
-        });
+    const sanitizedCloudMemories = Array.isArray(cloudMemories)
+      ? cloudMemories
+          .filter((m: any) => m && typeof m.content === 'string' && m.content.trim().length > 0)
+          .slice(0, 6)
+          .map((m: any) => ({
+            id: String(m.id || ''),
+            content: String(m.content).slice(0, 1000),
+            category: String(m.category || 'user_memory'),
+            similarity: typeof m.similarity === 'number' ? m.similarity : 0.85,
+          }))
+      : [];
 
-        if (Array.isArray(relevantMemories) && relevantMemories.length > 0) {
-          const filtered = relevantMemories.filter((m) => m.similarity >= 0.35);
-          if (filtered.length > 0) {
-            memoryContextString = `\n\n[RECALLED LONG-TERM MEMORY]:\n` +
-              filtered.map((m, i) => `${i + 1}. [${m.category}]: "${m.content}"`).join('\n');
+    const hasMemoryIntent = /\b(remember|recall|preference|prefer|my name|my favorite|what did i|told you|saved note|about me)\b/i.test(trimmedMessage);
+    if (enableMemory && !isCasualGreeting && !isDeveloperQuery) {
+      if (sanitizedCloudMemories.length > 0) {
+        relevantMemories = [...sanitizedCloudMemories];
+      }
+      if (hasMemoryIntent && relevantMemories.length < 4) {
+        try {
+          const localResults = await runVectorDb('query', {
+            query_text: message,
+            top_k: 4,
+          });
+          if (Array.isArray(localResults)) {
+            const existingContents = new Set(relevantMemories.map((m) => m.content));
+            for (const item of localResults) {
+              if (item && item.similarity >= 0.35 && !existingContents.has(item.content)) {
+                relevantMemories.push(item);
+              }
+            }
           }
+        } catch (memErr) {
+          console.warn('Vector memory query note:', memErr);
         }
-      } catch (memErr) {
-        console.warn('Vector memory query note:', memErr);
+      }
+      if (relevantMemories.length > 0) {
+        memoryContextString = `\n\n[RECALLED LONG-TERM MEMORY]:\n` +
+          relevantMemories.slice(0, 6).map((m, i) => `${i + 1}. [${m.category}]: "${m.content}"`).join('\n');
       }
     }
 
@@ -1374,13 +1256,8 @@ You embody the collective intelligence of frontier models: deep recursive logic,
       : baseInstruction;
 
     if (isDeepThinking) {
-      systemInstruction += `\n\n[MANDATORY DEEP REASONING & CHAIN-OF-THOUGHT MODE]:
-You are operating in Extended Thinking mode. You MUST begin your response by articulating your internal step-by-step reasoning inside <thinking>...</thinking> tags.
-Structure your thinking into clear phases:
-Phase 1: Problem Decomposition & Requirements
-Phase 2: Hypotheses, Edge Cases & Verification
-Phase 3: Synthesis & Formulation
-After closing the </thinking> tag, output your complete, immaculate, and articulate final answer outside the tags.`;
+      systemInstruction += `\n\n[DEEP REASONING MODE ACTIVE]:
+Think deeply and rigorously before responding, verifying edge cases, equations, and architectural trade-offs, then present a crisp, complete final answer.`;
     }
 
     const contents: any[] = [];
@@ -1400,8 +1277,14 @@ After closing the </thinking> tag, output your complete, immaculate, and articul
 
     if (Array.isArray(attachments) && attachments.length > 0) {
       for (const att of attachments) {
-        if (att.dataUrl && att.type?.startsWith('image/')) {
+        const isNativeBinary =
+          att.dataUrl &&
+          (att.type?.startsWith('image/') ||
+            att.type === 'application/pdf' ||
+            att.type?.startsWith('audio/') ||
+            att.type?.startsWith('video/'));
 
+        if (isNativeBinary) {
           const match = att.dataUrl.match(/^data:([^;]+);base64,(.+)$/);
           if (match) {
             currentParts.push({
@@ -1413,7 +1296,7 @@ After closing the </thinking> tag, output your complete, immaculate, and articul
           }
         } else if (att.textContent) {
           currentParts.push({
-            text: `\n[ATTACHED DOCUMENT: "${att.name}" (${att.type || 'text'})]:\n${att.textContent.slice(0, 15000)}\n[END OF ATTACHMENT]\n`,
+            text: `\n[ATTACHED DOCUMENT: "${att.name}" (${att.type || 'text'})]:\n${att.textContent.slice(0, 60000)}\n[END OF ATTACHMENT]\n`,
           });
         }
       }
@@ -1428,10 +1311,33 @@ After closing the </thinking> tag, output your complete, immaculate, and articul
       parts: currentParts,
     });
 
-    const maxTokens = (cognitiveMode === 'omni-z-autonomous-builder' || cognitiveMode === 'omni-z-think' || cognitiveMode === 'omni-z-code') ? 8192 : 3072;
+    const targetModel = 'gemini-4-hydrogen';
+    let thinkingLevel = ThinkingLevel.LOW;
+    let includeThoughts = Boolean(isDeepThinking);
+
+    if (cognitiveMode === 'omni-z-think') {
+      thinkingLevel = ThinkingLevel.XHIGH;
+      includeThoughts = true;
+    } else if (cognitiveMode === 'omni-z-autonomous-builder') {
+      thinkingLevel = isDeepThinking ? ThinkingLevel.XHIGH : ThinkingLevel.HIGH;
+      includeThoughts = true;
+    } else if (cognitiveMode === 'omni-z-code') {
+      thinkingLevel = ThinkingLevel.HIGH;
+      includeThoughts = Boolean(isDeepThinking);
+    } else if (cognitiveMode === 'omni-z-tutor') {
+      thinkingLevel = ThinkingLevel.MEDIUM;
+      includeThoughts = Boolean(isDeepThinking);
+    } else if (isDeepThinking) {
+      thinkingLevel = ThinkingLevel.HIGH;
+      includeThoughts = true;
+    }
+
     const config: any = {
       systemInstruction,
-      maxOutputTokens: maxTokens,
+      thinkingConfig: {
+        thinkingLevel,
+        includeThoughts,
+      },
     };
 
     const isExplicitSearchRequest =
@@ -1440,13 +1346,6 @@ After closing the </thinking> tag, output your complete, immaculate, and articul
     const shouldSearch = Boolean(enableSearch && isExplicitSearchRequest && !isCasualGreeting && !isDeveloperQuery);
     if (shouldSearch) {
       config.tools = [{ googleSearch: {} }];
-    }
-
-    let targetModel = 'gemini-3.5-flash-lite';
-    if (cognitiveMode === 'omni-z-autonomous-builder' || cognitiveMode === 'omni-z-think' || cognitiveMode === 'omni-z-code') {
-      targetModel = 'gemini-3.5-flash';
-    } else {
-      targetModel = 'gemini-3.5-flash-lite';
     }
 
     const wantsStream = Boolean(req.body.stream || req.headers.accept?.includes('text/event-stream'));
@@ -1468,33 +1367,44 @@ After closing the </thinking> tag, output your complete, immaculate, and articul
       });
 
       try {
-        console.log(`[Chat] Calling generateStreamWithRetry for model: ${targetModel}`);
-        const { stream: aiStream, modelUsed } = await generateStreamWithRetry(
-          {
-            model: targetModel,
-            contents,
-            config,
-          },
-          clientProvidedKey
-        );
+        const { stream: aiStream, modelUsed } = await generateStreamWithRetry({
+          model: targetModel,
+          contents,
+          config,
+        });
 
         if (clientDisconnected || res.writableEnded) {
           return;
         }
 
         let fullText = '';
+        let fullThoughts = '';
         let groundingMetadata: any = null;
 
         for await (const chunk of aiStream) {
           if (clientDisconnected || res.writableEnded) {
             break;
           }
-          const chunkText = chunk.text || '';
-          if (chunkText) {
-            fullText += chunkText;
-            res.write(`data: ${JSON.stringify({ type: 'chunk', text: chunkText })}\n\n`);
+          const parts = chunk.candidates?.[0]?.content?.parts;
+          if (Array.isArray(parts) && parts.length > 0) {
+            for (const part of parts) {
+              if (!part.text) continue;
+              if (part.thought) {
+                fullThoughts += part.text;
+                res.write(`data: ${JSON.stringify({ type: 'thought', text: part.text })}\n\n`);
+                (res as any).flush?.();
+              } else {
+                fullText += part.text;
+                res.write(`data: ${JSON.stringify({ type: 'chunk', text: part.text })}\n\n`);
+                (res as any).flush?.();
+              }
+            }
+          } else if (chunk.text) {
+            fullText += chunk.text;
+            res.write(`data: ${JSON.stringify({ type: 'chunk', text: chunk.text })}\n\n`);
             (res as any).flush?.();
           }
+
           if (chunk.candidates?.[0]?.groundingMetadata) {
             groundingMetadata = chunk.candidates[0].groundingMetadata;
           }
@@ -1530,10 +1440,12 @@ After closing the </thinking> tag, output your complete, immaculate, and articul
         }
 
         let cleanText = fullText;
-        let thinkingProcess: string | undefined = undefined;
+        let thinkingProcess: string | undefined = fullThoughts.trim() || undefined;
         const thinkingMatch = cleanText.match(/<thinking>([\s\S]*?)<\/thinking>/i);
         if (thinkingMatch) {
-          thinkingProcess = thinkingMatch[1].trim();
+          thinkingProcess = thinkingProcess
+            ? `${thinkingProcess}\n\n${thinkingMatch[1].trim()}`
+            : thinkingMatch[1].trim();
           cleanText = cleanText.replace(/<thinking>[\s\S]*?<\/thinking>/gi, '').trim();
         }
 
@@ -1559,11 +1471,27 @@ After closing the </thinking> tag, output your complete, immaculate, and articul
               if (imageResult?.url) {
                 generatedImages.push(imageResult.url);
                 if (!cleanText || cleanText.length < 5) {
-                  cleanText = `Here is your high-fidelity generated artwork for **${message}**:`;
+                  cleanText = `Here is your generated artwork for **${message}**:`;
                 }
               }
             } catch {}
           }
+        }
+
+        let autoSavedMemory: string | null = null;
+        const memoryKeywords = /remember that|my name is|i prefer|save to memory|take note that/i;
+        if (enableMemory && message && memoryKeywords.test(message)) {
+          autoSavedMemory = `User preference/fact: ${message}`;
+          try {
+            const emb = await getGeminiEmbedding(autoSavedMemory);
+            await runVectorDb('insert', {
+              id: `mem_user_${Date.now()}`,
+              content: autoSavedMemory,
+              category: 'user_memory',
+              vector: emb,
+              metadata: { autoSaved: true, source: 'chat_inference' },
+            });
+          } catch {}
         }
 
         if (clientDisconnected || res.writableEnded) {
@@ -1578,6 +1506,8 @@ After closing the </thinking> tag, output your complete, immaculate, and articul
           imagePrompt: detectedImagePrompt || undefined,
           sources: uniqueSources,
           webSearchQueries,
+          vectorMemories: relevantMemories,
+          autoSavedMemory,
           codeBlocks,
           model: modelUsed,
         })}\n\n`);
@@ -1585,57 +1515,17 @@ After closing the </thinking> tag, output your complete, immaculate, and articul
         res.end();
         return;
       } catch (streamErr: any) {
-        console.warn('Stream fallback to standard gen or notice:', streamErr?.message);
         if (clientDisconnected || res.writableEnded) {
           return;
         }
-
-        const errMsg = streamErr?.message || String(streamErr);
-        const isAuthOrDenied = streamErr?.status === 403 || streamErr?.status === 401 ||
-          errMsg.includes('403') || errMsg.includes('401') ||
-          errMsg.includes('denied access') || errMsg.includes('PERMISSION_DENIED');
-
-        if (isAuthOrDenied) {
-          if (!res.headersSent) {
-            res.setHeader('Content-Type', 'text/event-stream');
-            res.setHeader('Cache-Control', 'no-cache');
-            res.setHeader('Connection', 'keep-alive');
-            res.flushHeaders?.();
-          }
-          const localAns = await generateLocalIntelligentAnswer(message, userName);
-          res.write(`data: ${JSON.stringify({ type: 'chunk', text: localAns.text })}\n\n`);
-          res.write(`data: ${JSON.stringify({
-            type: 'done',
-            text: localAns.text,
-            codeBlocks: localAns.codeBlocks,
-            sources: [],
-            webSearchQueries: [],
-            vectorMemories: relevantMemories,
-            model: 'omni-z-engine',
-          })}\n\n`);
+        const formatted = formatUpstreamError(streamErr);
+        if (res.headersSent) {
+          res.write(`data: ${JSON.stringify({ type: 'error', error: formatted.message, status: formatted.status })}\n\n`);
+          (res as any).flush?.();
           res.end();
           return;
         }
-
-        if (res.headersSent) {
-          try {
-            const isQuota = /429|RESOURCE_EXHAUSTED|quota|prepayment|depleted/i.test(errMsg);
-            if (isQuota) {
-              const quotaNotice = `### Service Notice\n\nThe service rate limit was temporarily reached for this project.\n\n- **Auto-Refresh**: The per-minute free request bucket automatically replenishes in 30–60 seconds. Please try your prompt again shortly.\n- **Sandbox Active**: The Python execution sandbox, KaTeX math typesetting, and local vector memory remain fully functional.`;
-              res.write(`data: ${JSON.stringify({ type: 'done', text: quotaNotice, isQuotaExceeded: true, model: targetModel })}\n\n`);
-            } else {
-              res.write(`data: ${JSON.stringify({ type: 'error', error: errMsg || 'Streaming failed' })}\n\n`);
-            }
-            res.end();
-          } catch {}
-          return;
-        }
-
-        try {
-          res.removeHeader('Content-Type');
-          res.removeHeader('Cache-Control');
-          res.removeHeader('Connection');
-        } catch {}
+        return res.status(formatted.status).json({ error: formatted.message });
       }
     }
 
@@ -1643,20 +1533,24 @@ After closing the </thinking> tag, output your complete, immaculate, and articul
       return;
     }
 
-    const response = await generateWithRetry(
-      {
-        model: targetModel,
-        contents,
-        config,
-      },
-      clientProvidedKey
-    );
+    const response = await generateWithRetry({
+      model: targetModel,
+      contents,
+      config,
+    });
 
     if (res.headersSent || req.destroyed || res.writableEnded) {
       return;
     }
 
-    const responseText = response.text || '';
+    const responseParts = response.candidates?.[0]?.content?.parts || [];
+    const nativeThoughts = responseParts
+      .filter((p: any) => p.thought && p.text)
+      .map((p: any) => p.text)
+      .join('');
+    const responseText = responseParts.length > 0
+      ? responseParts.filter((p: any) => !p.thought && p.text).map((p: any) => p.text).join('')
+      : (response.text || '');
 
     const candidate = response.candidates?.[0];
     const groundingMetadata = candidate?.groundingMetadata;
@@ -1689,29 +1583,30 @@ After closing the </thinking> tag, output your complete, immaculate, and articul
 
     let autoSavedMemory: string | null = null;
     const memoryKeywords = /remember that|my name is|i prefer|save to memory|take note that/i;
-    if (message && memoryKeywords.test(message)) {
+    if (enableMemory && message && memoryKeywords.test(message)) {
+      autoSavedMemory = `User preference/fact: ${message}`;
       try {
-        const memContent = `User preference/fact: ${message}`;
-        const emb = await getGeminiEmbedding(memContent);
+        const emb = await getGeminiEmbedding(autoSavedMemory);
         await runVectorDb('insert', {
           id: `mem_user_${Date.now()}`,
-          content: memContent,
+          content: autoSavedMemory,
           category: 'user_memory',
           vector: emb,
           metadata: { autoSaved: true, source: 'chat_inference' },
         });
-        autoSavedMemory = memContent;
       } catch (e) {
         console.warn('Auto-save memory failed:', e);
       }
     }
 
     let cleanText = responseText;
-    let thinkingProcess: string | undefined = undefined;
+    let thinkingProcess: string | undefined = nativeThoughts.trim() || undefined;
 
     const thinkingMatch = cleanText.match(/<thinking>([\s\S]*?)<\/thinking>/i);
     if (thinkingMatch) {
-      thinkingProcess = thinkingMatch[1].trim();
+      thinkingProcess = thinkingProcess
+        ? `${thinkingProcess}\n\n${thinkingMatch[1].trim()}`
+        : thinkingMatch[1].trim();
       cleanText = cleanText.replace(/<thinking>[\s\S]*?<\/thinking>/gi, '').trim();
     }
 
@@ -1730,19 +1625,16 @@ After closing the </thinking> tag, output your complete, immaculate, and articul
       cleanText = cleanText.replace(/\{[\s\S]*"prompt"[\s\S]*\}/, '').trim();
     }
 
-    const userExplicitlyRequestedImage = isExplicitImageRequest(message);
-
-    if (userExplicitlyRequestedImage) {
+    if (isExplicitImageRequest(message)) {
       const finalPrompt = (extractedImagePrompt || message || '').trim();
       if (finalPrompt) {
         detectedImagePrompt = finalPrompt;
         try {
-          console.log(`[Image Gen] Explicit image requested by user (${imageAspectRatio}): "${finalPrompt.slice(0, 100)}"`);
           const imageResult = await generateAiImage(finalPrompt, imageAspectRatio);
           if (imageResult?.url) {
             generatedImages.push(imageResult.url);
             if (!cleanText || cleanText.length < 5 || cleanText.includes('dalle.text2im')) {
-              cleanText = `Here is your high-fidelity generated artwork for **${message}**:`;
+              cleanText = `Here is your generated artwork for **${message}**:`;
             }
           }
         } catch (imgErr) {
@@ -1774,235 +1666,214 @@ After closing the </thinking> tag, output your complete, immaculate, and articul
       } catch {}
       return;
     }
-    const errMsg = error?.message || String(error);
-    console.warn('[AI Service] Notice in /api/chat:', errMsg);
-    const isQuotaOrDepleted =
-      error?.status === 402 ||
-      error?.status === 429 ||
-      errMsg.includes('402') ||
-      errMsg.includes('429') ||
-      errMsg.includes('RESOURCE_EXHAUSTED') ||
-      errMsg.includes('prepayment') ||
-      errMsg.includes('depleted') ||
-      errMsg.includes('quota');
-
-    if (isQuotaOrDepleted) {
-      if (res.headersSent || req.destroyed || res.writableEnded) return;
-      return res.json({
-        text: `### Service Notice\n\nThe service rate limit was temporarily reached for this project.\n\n- **Auto-Refresh**: The per-minute free request bucket automatically replenishes in 30–60 seconds. Please try your prompt again shortly.\n- **Sandbox Active**: The Python execution sandbox, KaTeX math typesetting, and local vector memory remain fully functional.`,
-        thinkingProcess: undefined,
-        images: [],
-        sources: [],
-        webSearchQueries: [],
-        vectorMemories: [],
-        codeBlocks: [],
-        isQuotaExceeded: true,
-        model: 'gemini-3.5-flash-lite',
-      });
-    }
-
-    const isAuthOrDenied =
-      error?.status === 403 ||
-      error?.status === 401 ||
-      errMsg.includes('403') ||
-      errMsg.includes('401') ||
-      errMsg.includes('denied access') ||
-      errMsg.includes('PERMISSION_DENIED');
-
-    if (isAuthOrDenied) {
-      if (res.headersSent || req.destroyed || res.writableEnded) return;
-      const rawMsg = req.body?.message || '';
-      const rawUser = req.body?.userName;
-      const localAns = await generateLocalIntelligentAnswer(rawMsg, rawUser);
-      return res.json({
-        text: localAns.text,
-        thinkingProcess: undefined,
-        images: [],
-        sources: [],
-        webSearchQueries: [],
-        vectorMemories: [],
-        codeBlocks: localAns.codeBlocks,
-        model: 'omni-z-engine',
-      });
-    }
-
-    let userFriendlyMessage = errMsg;
-    try {
-      const parsed = JSON.parse(errMsg);
-      if (parsed?.error?.message) {
-        userFriendlyMessage = parsed.error.message;
-      }
-    } catch {}
-
-    if (res.headersSent || req.destroyed || res.writableEnded) return;
-    res.status(500).json({
-      error: userFriendlyMessage || 'An error occurred while processing the request.',
-    });
-  }
-});
-
-app.post('/api/analyze-document', async (req: Request, res: Response) => {
-  try {
-    const { content, fileName = 'Document', fileType = 'text/plain', storeInVectorDb = true } = req.body;
-    if (!content) {
-      if (res.headersSent || req.destroyed || res.writableEnded) return;
-      return res.status(400).json({ error: 'Document content is required' });
-    }
-
-    const prompt = `Analyze this complex document thoroughly:
-File Name: "${fileName}"
-File Type: "${fileType}"
-
-Content:
-"""
-${content.slice(0, 20000)}
-"""
-
-Please provide:
-1. Executive Summary (2-3 punchy paragraphs)
-2. Key Insights & Critical Data Points (bullet points)
-3. Structural Outline / Core Topics Covered
-4. Technical Entities, Numbers, or Metrics Detected
-5. Recommended Action Items or Follow-up Questions`;
-
-    const response = await generateWithRetry({
-      model: 'gemini-3.5-flash',
-      contents: prompt,
-    });
-
-    let analysisText = response.text || '';
-    if (response.isQuotaExceeded) {
-      const lines = content.split('\n');
-      const words = content.trim().split(/\s+/).length;
-      analysisText = `### Document Summary: ${fileName}\n\n- **Document Type**: \`${fileType}\`\n- **Metrics**: ${lines.length} lines, ${words.toLocaleString()} words, ${content.length.toLocaleString()} characters\n\n#### Content Excerpt:\n\`\`\`\n${content.slice(0, 600)}${content.length > 600 ? '\n... [content continues]' : ''}\n\`\`\`\n\n*Note: High-level metrics generated locally. Full semantic synthesis resumes when rate limits refresh.*`;
-    }
-
-    let indexedChunksCount = 0;
-    if (storeInVectorDb) {
-      try {
-        const chunks = [
-          `Document "${fileName}" Summary: ${analysisText.slice(0, 600)}`,
-          `Document "${fileName}" Content Sample: ${content.slice(0, 800)}`,
-        ];
-
-        for (let i = 0; i < chunks.length; i++) {
-          const emb = await getGeminiEmbedding(chunks[i]);
-          await runVectorDb('insert', {
-            id: `doc_${Date.now()}_${i}`,
-            content: chunks[i],
-            category: 'documents',
-            vector: emb,
-            metadata: { fileName, fileType, chunkIndex: i },
-          });
-          indexedChunksCount++;
-        }
-      } catch (err) {
-        console.warn('Vector indexing document failed:', err);
-      }
-    }
-
-    if (res.headersSent || req.destroyed || res.writableEnded) return;
-    res.json({
-      analysis: analysisText,
-      fileName,
-      indexedChunksCount,
-    });
-  } catch (error: any) {
-    if (res.headersSent || req.destroyed || res.writableEnded) return;
-    const errMsg = error?.message || String(error);
-    console.warn('[Doc Intelligence] Notice in /api/analyze-document:', errMsg);
-    const is429 =
-      error?.status === 429 ||
-      errMsg.includes('429') ||
-      errMsg.includes('RESOURCE_EXHAUSTED') ||
-      errMsg.includes('quota');
-
-    if (is429) {
-      if (res.headersSent || req.destroyed || res.writableEnded) return;
-      return res.status(429).json({
-        error:
-          'You exceeded your current API quota. Please check your API quota or upgrade your billing tier.',
-      });
-    }
-    if (res.headersSent || req.destroyed || res.writableEnded) return;
-    res.status(500).json({ error: errMsg });
-  }
-});
-
-app.post('/api/generate-image', async (req: Request, res: Response) => {
-  try {
-    const { prompt, aspectRatio = '1:1' } = req.body;
-    if (!prompt) {
-      if (res.headersSent || req.destroyed || res.writableEnded) return;
-      return res.status(400).json({ error: 'Prompt is required' });
-    }
-
-    const imageResult = await generateAiImage(prompt, aspectRatio);
-    if (res.headersSent || req.destroyed || res.writableEnded) return;
-    res.json({
-      url: imageResult.url,
-      prompt: imageResult.prompt,
-      success: true,
-    });
-  } catch (error: any) {
-    if (res.headersSent || req.destroyed || res.writableEnded) return;
-    console.warn('[Image Gen] Notice in /api/generate-image:', (error as Error).message);
-    res.status(500).json({ error: (error as Error).message });
+    const formatted = formatUpstreamError(error);
+    console.warn('[AI Service] Error in /api/chat:', formatted.message);
+    res.status(formatted.status).json({ error: formatted.message });
   }
 });
 
 app.post('/api/arena', async (req: Request, res: Response) => {
   try {
-    const { prompt, modelA = 'omni-z-flash', modelB = 'omni-z-think', enableSearch = false } = req.body;
-    if (!prompt) {
+    const { prompt, modelA = 'omni-z-flash', modelB = 'omni-z-think', enableSearch = false, stream = false } = req.body;
+    if (!prompt || typeof prompt !== 'string') {
       return res.status(400).json({ error: 'Prompt is required' });
     }
+    if (!getApiKey()) {
+      return res.status(500).json({ error: 'GEMINI_API_KEY is not configured in Settings > Secrets.' });
+    }
 
-    const MODEL_NAMES: Record<string, string> = {
-      'omni-z-autonomous-builder': 'Omni Z Genesis (Auto-Builder)',
-      'omni-z-flash': 'Omni Z Ultra',
-      'omni-z-think': 'Omni Z Deep Think',
-      'omni-z-code': 'Code Architect',
-      'omni-z-tutor': 'Masterclass Tutor',
+    interface ArenaProfile {
+      name: string;
+      engineModel: string;
+      thinkingLevel?: ThinkingLevel;
+      includeThoughts?: boolean;
+      extraInstruction: string;
+    }
+
+    const ARENA_PROFILES: Record<string, ArenaProfile> = {
+      'omni-z-flash': {
+        name: 'Omni Z Flash Lite (3.5 Lite)',
+        engineModel: 'gemini-3.5-flash-lite',
+        includeThoughts: false,
+        extraInstruction: 'Prioritize crisp, ultra-fast, high-signal answers.',
+      },
+      'omni-z-hydrogen': {
+        name: 'Omni Z 4 Hydrogen (Fast)',
+        engineModel: 'gemini-4-hydrogen',
+        thinkingLevel: ThinkingLevel.LOW,
+        includeThoughts: false,
+        extraInstruction: 'Balance speed with modern Gemini 4 analytical clarity.',
+      },
+      'omni-z-think': {
+        name: 'Omni Z Deep Think (4 Hydrogen XHIGH)',
+        engineModel: 'gemini-4-hydrogen',
+        thinkingLevel: ThinkingLevel.XHIGH,
+        includeThoughts: true,
+        extraInstruction: 'Apply maximum reasoning depth, first-principles verification, and edge-case rigor.',
+      },
+      'omni-z-autonomous-builder': {
+        name: 'Omni Z Pro Builder (4 Hydrogen HIGH)',
+        engineModel: 'gemini-4-hydrogen',
+        thinkingLevel: ThinkingLevel.HIGH,
+        includeThoughts: true,
+        extraInstruction: 'Deliver complete, turnkey software systems, full source files, directory tree, and deployment steps with zero placeholders.',
+      },
+      'omni-z-code': {
+        name: 'Code Architect (4 Hydrogen HIGH)',
+        engineModel: 'gemini-4-hydrogen',
+        thinkingLevel: ThinkingLevel.HIGH,
+        includeThoughts: true,
+        extraInstruction: 'Focus on clean modular software architecture, time/space complexity $\\mathcal{O}(\\dots)$, and production-grade engineering with runnable Python tests.',
+      },
+      'omni-z-tutor': {
+        name: 'Masterclass Tutor (4 Hydrogen MEDIUM)',
+        engineModel: 'gemini-4-hydrogen',
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        includeThoughts: false,
+        extraInstruction: 'Explain concepts with intuitive first-principles, analogies, LaTeX math, and conclude with an engaging check-in question.',
+      },
     };
 
-    const runSingleModel = async (mode: string) => {
-      const startTime = Date.now();
-      let systemInstruction = `You are Omni Z, an elite universal AI operating at the pinnacle of cognitive reasoning, computational execution, mathematical rigor, and live synthesis. Current Year: 2026. Provide an immaculate, articulate, and well-structured response. Format equations with LaTeX ($$ and $). Present data cleanly in Markdown tables.`;
-
-      if (mode === 'omni-z-autonomous-builder') {
-        systemInstruction += `\n\n[ACTIVE COGNITIVE MODE: AUTONOMOUS FULL-STACK SOFTWARE & AI BUILDER - ZERO LIMIT]
-Deliver complete, turnkey software systems, neural networks, agents, and applications in a single prompt with zero placeholders, full source files, directory tree, configurations, and deployment steps.`;
-      } else if (mode === 'omni-z-code') {
-        systemInstruction += `\n\n[ACTIVE COGNITIVE MODE: PRINCIPAL STAFF SOFTWARE ARCHITECT]
-Focus on software architecture, clean modular design, high performance, time/space complexity $\\mathcal{O}(\\dots)$, and production-grade engineering with runnable Python tests.`;
-      } else if (mode === 'omni-z-tutor') {
-        systemInstruction += `\n\n[ACTIVE COGNITIVE MODE: MASTERCLASS PEDAGOGICAL PROFESSOR]
-Explain concepts with intuitive first-principles, analogies, LaTeX math, and conclude with an engaging socratic challenge or check-in question.`;
-      } else if (mode === 'omni-z-think') {
-        systemInstruction += `\n\n[MANDATORY DEEP REASONING & EXTENDED CHAIN OF THOUGHT MODE]
-You MUST begin your response by articulating your internal step-by-step reasoning inside <thinking>...</thinking> tags. Structure your thought phases clearly. After the closing tag, provide your final comprehensive answer.`;
+    const buildArenaConfig = (mode: string) => {
+      const profile = ARENA_PROFILES[mode] || ARENA_PROFILES['omni-z-hydrogen'];
+      const systemInstruction = `You are Omni Z, an elite AI assistant operating in ${profile.name} mode. Current Year: 2026. Provide an immaculate, articulate, and well-structured response. Format equations with LaTeX ($$ and $). Present data cleanly in Markdown tables.\n\n${profile.extraInstruction}`;
+      const config: Record<string, any> = { systemInstruction };
+      if (profile.thinkingLevel) {
+        config.thinkingConfig = {
+          thinkingLevel: profile.thinkingLevel,
+          includeThoughts: Boolean(profile.includeThoughts),
+        };
       }
-
-      const config: any = { systemInstruction, maxOutputTokens: 8192 };
       if (enableSearch) {
         config.tools = [{ googleSearch: {} }];
       }
+      return { profile, config };
+    };
 
+    const wantsStream = Boolean(stream || req.headers.accept?.includes('text/event-stream'));
+
+    if (wantsStream) {
+      req.socket?.setNoDelay?.(true);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+
+      let clientDisconnected = false;
+      res.on('close', () => {
+        if (!res.writableEnded) clientDisconnected = true;
+      });
+
+      const writeEvent = (payload: Record<string, any>) => {
+        if (clientDisconnected || res.writableEnded) return;
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+        (res as any).flush?.();
+      };
+
+      const streamSingleSide = async (side: 'A' | 'B', mode: string) => {
+        const startTime = Date.now();
+        const { profile, config } = buildArenaConfig(mode);
+        let fullText = '';
+        let fullThoughts = '';
+        let groundingMetadata: any = null;
+
+        try {
+          const { stream: aiStream, modelUsed } = await generateStreamWithRetry({
+            model: profile.engineModel,
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            config,
+          });
+
+          for await (const chunk of aiStream) {
+            if (clientDisconnected || res.writableEnded) return;
+            const parts = chunk.candidates?.[0]?.content?.parts;
+            if (Array.isArray(parts) && parts.length > 0) {
+              for (const part of parts) {
+                if (!part.text) continue;
+                if (part.thought) {
+                  fullThoughts += part.text;
+                  writeEvent({ type: 'thought', side, text: part.text });
+                } else {
+                  fullText += part.text;
+                  writeEvent({ type: 'chunk', side, text: part.text });
+                }
+              }
+            } else if (chunk.text) {
+              fullText += chunk.text;
+              writeEvent({ type: 'chunk', side, text: chunk.text });
+            }
+            if (chunk.candidates?.[0]?.groundingMetadata) {
+              groundingMetadata = chunk.candidates[0].groundingMetadata;
+            }
+          }
+
+          const latencyMs = Date.now() - startTime;
+          const groundingChunks = groundingMetadata?.groundingChunks || [];
+          const sources: Array<{ title: string; url: string }> = [];
+          if (Array.isArray(groundingChunks)) {
+            for (const chunk of groundingChunks) {
+              if (chunk.web?.uri) {
+                sources.push({ title: chunk.web.title || chunk.web.uri, url: chunk.web.uri });
+              }
+            }
+          }
+
+          writeEvent({
+            type: 'side_done',
+            side,
+            result: {
+              modelId: mode,
+              modelName: profile.name,
+              engineModel: modelUsed,
+              content: fullText,
+              latencyMs,
+              thinkingProcess: fullThoughts.trim() || undefined,
+              sources: Array.from(new Map(sources.map((s) => [s.url, s])).values()),
+              tokenEstimate: Math.round(fullText.length / 4),
+            },
+          });
+        } catch (err: any) {
+          const formatted = formatUpstreamError(err);
+          writeEvent({
+            type: 'side_error',
+            side,
+            error: formatted.message,
+            modelName: profile.name,
+            latencyMs: Date.now() - startTime,
+          });
+        }
+      };
+
+      await Promise.allSettled([
+        streamSingleSide('A', modelA),
+        streamSingleSide('B', modelB),
+      ]);
+
+      writeEvent({ type: 'done' });
+      if (!res.writableEnded) res.end();
+      return;
+    }
+
+    const runSingleModel = async (mode: string) => {
+      const startTime = Date.now();
+      const { profile, config } = buildArenaConfig(mode);
       const response = await generateWithRetry({
-        model: 'gemini-3.5-flash',
+        model: profile.engineModel,
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         config,
       });
 
       const latencyMs = Date.now() - startTime;
-      let text = response.text || '';
-      let thinkingProcess: string | undefined = undefined;
-      const thinkingMatch = text.match(/<thinking>([\s\S]*?)<\/thinking>/i);
-      if (thinkingMatch) {
-        thinkingProcess = thinkingMatch[1].trim();
-        text = text.replace(/<thinking>[\s\S]*?<\/thinking>/gi, '').trim();
-      }
+      const responseParts = response.candidates?.[0]?.content?.parts || [];
+      const thinkingProcess = responseParts
+        .filter((p: any) => p.thought && p.text)
+        .map((p: any) => p.text)
+        .join('')
+        .trim() || undefined;
+      const text = responseParts.length > 0
+        ? responseParts.filter((p: any) => !p.thought && p.text).map((p: any) => p.text).join('')
+        : (response.text || '');
 
       const candidate = response.candidates?.[0];
       const groundingChunks = candidate?.groundingMetadata?.groundingChunks || [];
@@ -2015,16 +1886,14 @@ You MUST begin your response by articulating your internal step-by-step reasonin
         }
       }
 
-      const tokenEstimate = Math.round(text.length / 4);
-
       return {
         modelId: mode,
-        modelName: MODEL_NAMES[mode] || mode,
+        modelName: profile.name,
         content: text,
         latencyMs,
         thinkingProcess,
         sources: Array.from(new Map(sources.map((s) => [s.url, s])).values()),
-        tokenEstimate,
+        tokenEstimate: Math.round(text.length / 4),
       };
     };
 
@@ -2033,13 +1902,17 @@ You MUST begin your response by articulating your internal step-by-step reasonin
       runSingleModel(modelB),
     ]);
 
-    const fallbackResponse = (mode: string, reason: any) => ({
-      modelId: mode,
-      modelName: MODEL_NAMES[mode] || mode,
-      content: `### Response Notice\nUnable to generate response for ${MODEL_NAMES[mode] || mode}: ${reason?.message || 'Transient error'}.\n\nPlease retry the comparison.`,
-      latencyMs: 0,
-      tokenEstimate: 0,
-    });
+    const fallbackResponse = (mode: string, reason: any) => {
+      const formatted = formatUpstreamError(reason);
+      return {
+        modelId: mode,
+        modelName: ARENA_PROFILES[mode]?.name || mode,
+        content: `### Generation Error\n${formatted.message}`,
+        latencyMs: 0,
+        tokenEstimate: 0,
+        error: formatted.message,
+      };
+    };
 
     if (res.headersSent || req.destroyed || res.writableEnded) return;
     res.json({
@@ -2048,8 +1921,9 @@ You MUST begin your response by articulating your internal step-by-step reasonin
     });
   } catch (error: any) {
     if (res.headersSent || req.destroyed || res.writableEnded) return;
-    console.warn('[Arena Error]:', error?.message || error);
-    res.status(500).json({ error: error?.message || 'Arena comparison failed' });
+    const formatted = formatUpstreamError(error);
+    console.warn('[Arena Error]:', formatted.message);
+    res.status(formatted.status).json({ error: formatted.message });
   }
 });
 

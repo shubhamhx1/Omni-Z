@@ -7,6 +7,7 @@ import { ChatMessage, Attachment, ChatSession } from './types';
 import { useAuth } from './context/AuthContext';
 import { db } from './firebase';
 import { doc, setDoc, deleteDoc, getDocs, collection, query, orderBy, limit } from 'firebase/firestore';
+import { queryCloudMemories, saveCloudMemory } from './services/firestoreMemory';
 
 const INITIAL_SESSION_ID = 'session_default';
 
@@ -33,7 +34,7 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [selectedModel, setSelectedModel] = useState<string>('omni-z-flash');
   const [deepThinkingEnabled, setDeepThinkingEnabled] = useState<boolean>(false);
-  const [enableSearch, setEnableSearch] = useState<boolean>(true);
+  const enableSearch = true;
   const [isLoading, setIsLoading] = useState(false);
   const [currentView, setCurrentView] = useState<'chat' | 'arena'>('chat');
   const { user } = useAuth();
@@ -399,38 +400,9 @@ export default function App() {
     }
   };
 
-  const handleClearCurrentChat = async () => {
-    if (isTemporaryChat) {
-      setTemporarySession({
-        id: `temp_${Date.now()}`,
-        title: 'Temporary chat',
-        messages: [],
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      });
-      return;
-    }
-
-    const targetId = activeSessionId;
-    if (user && !user.isGuest) {
-      try {
-        await deleteDoc(doc(db, 'users', user.uid, 'sessions', targetId));
-      } catch (err) {}
-    }
-
-    setSessions((prev) =>
-      prev.map((s) =>
-        s.id === targetId
-          ? { ...s, messages: [], title: 'New conversation', updatedAt: Date.now() }
-          : s
-      )
-    );
-  };
-
   const handleSendMessage = async (
     text: string, 
-    attachments: Attachment[] = [],
-    extraOptions?: { imageAspectRatio?: string }
+    attachments: Attachment[] = []
   ) => {
     if (!text && attachments.length === 0) return;
 
@@ -499,8 +471,30 @@ export default function App() {
     abortControllerRef.current = new AbortController();
     setIsLoading(true);
 
+    const assistantMsgId = `msg_${Date.now()}_a`;
+    const updateMessageInSession = (updater: (msgs: ChatMessage[]) => ChatMessage[]) => {
+      if (isTemporaryChat) {
+        setTemporarySession((prev) => ({
+          ...prev,
+          messages: updater(prev.messages),
+          updatedAt: Date.now(),
+        }));
+      } else {
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === targetSessionId
+              ? {
+                  ...s,
+                  messages: updater(Array.isArray(s.messages) ? s.messages : updatedMessages),
+                  updatedAt: Date.now(),
+                }
+              : s
+          )
+        );
+      }
+    };
+
     try {
-      const assistantMsgId = `msg_${Date.now()}_a`;
       const initialAssistantMessage: ChatMessage = {
         id: assistantMsgId,
         role: 'assistant',
@@ -511,27 +505,18 @@ export default function App() {
         vectorMemories: [],
         codeBlocks: [],
         images: [],
+        isStreaming: true,
       };
 
-      // Immediately render the assistant bubble for instant UI feedback (0ms TTFT perception)
-      if (isTemporaryChat) {
-        setTemporarySession((prev) => ({
-          ...prev,
-          messages: [...prev.messages, initialAssistantMessage],
-          updatedAt: Date.now(),
-        }));
-      } else {
-        setSessions((prev) =>
-          prev.map((s) =>
-            s.id === targetSessionId
-              ? {
-                  ...s,
-                  messages: [...(Array.isArray(s.messages) ? s.messages : updatedMessages), initialAssistantMessage],
-                  updatedAt: Date.now(),
-                }
-              : s
-          )
-        );
+      // Immediately render the assistant bubble for instant UI feedback
+      updateMessageInSession((msgs) => [...msgs, initialAssistantMessage]);
+
+      // Retrieve user's cloud Firestore memories when signed in and not in temporary chat
+      let cloudMemories: any[] = [];
+      if (user && !user.isGuest && !isTemporaryChat && text.trim()) {
+        try {
+          cloudMemories = await queryCloudMemories(user.uid, text, 4);
+        } catch {}
       }
 
       const response = await fetch('/api/chat', {
@@ -548,12 +533,11 @@ export default function App() {
             content: typeof m.content === 'string' ? m.content.slice(0, 1500) : '',
           })),
           attachments,
+          cloudMemories,
           enableSearch,
           enableMemory: !isTemporaryChat,
           deepThinking: (deepThinkingEnabled && (selectedModel === 'omni-z-flash' || selectedModel === 'omni-z-autonomous-builder')) || selectedModel === 'omni-z-think',
-          allAiSynergy: true,
           cognitiveMode: selectedModel,
-          imageAspectRatio: extraOptions?.imageAspectRatio || '1:1',
           userName: user?.displayName ? user.displayName.split(' ')[0] : undefined,
           stream: true,
         }),
@@ -576,6 +560,7 @@ export default function App() {
         const reader = response.body.getReader();
         const decoder = new TextDecoder('utf-8');
         let accumulatedText = '';
+        let accumulatedThoughts = '';
         let finalData: any = null;
         let streamError: string | null = null;
 
@@ -585,7 +570,6 @@ export default function App() {
           if (done) break;
           sseBuffer += decoder.decode(value, { stream: true });
           const lines = sseBuffer.split('\n');
-          // Keep trailing incomplete fragment in sseBuffer
           sseBuffer = lines.pop() || '';
 
           for (const rawLine of lines) {
@@ -593,23 +577,20 @@ export default function App() {
             if (line.startsWith('data: ')) {
               try {
                 const parsed = JSON.parse(line.slice(6));
-                if (parsed.type === 'chunk') {
+                if (parsed.type === 'thought') {
+                  accumulatedThoughts += parsed.text;
+                  const currentThoughts = accumulatedThoughts;
+                  updateMessageInSession((msgs) =>
+                    msgs.map((m) =>
+                      m.id === assistantMsgId ? { ...m, thinkingProcess: currentThoughts } : m
+                    )
+                  );
+                } else if (parsed.type === 'chunk') {
                   accumulatedText += parsed.text;
                   const currentText = accumulatedText;
-                  const updateStreamMsg = (msgs: ChatMessage[]) =>
-                    msgs.map((m) => (m.id === assistantMsgId ? { ...m, content: currentText } : m));
-
-                  if (isTemporaryChat) {
-                    setTemporarySession((prev) => ({
-                      ...prev,
-                      messages: updateStreamMsg(prev.messages),
-                      updatedAt: Date.now(),
-                    }));
-                  } else {
-                    setSessions((prev) =>
-                      prev.map((s) => (s.id === targetSessionId ? { ...s, messages: updateStreamMsg(s.messages) } : s))
-                    );
-                  }
+                  updateMessageInSession((msgs) =>
+                    msgs.map((m) => (m.id === assistantMsgId ? { ...m, content: currentText } : m))
+                  );
                 } else if (parsed.type === 'done') {
                   finalData = parsed;
                 } else if (parsed.type === 'error') {
@@ -625,6 +606,7 @@ export default function App() {
         }
 
         const resolvedText = finalData?.text || accumulatedText || "I'm ready to help. What would you like to explore next?";
+        const resolvedThoughts = finalData?.thinkingProcess || accumulatedThoughts.trim() || undefined;
         const assistantMessage: ChatMessage = {
           id: assistantMsgId,
           role: 'assistant',
@@ -632,27 +614,21 @@ export default function App() {
           timestamp: Date.now(),
           sources: finalData?.sources || [],
           webSearchQueries: finalData?.webSearchQueries || [],
-          vectorMemories: finalData?.vectorMemories || [],
+          vectorMemories: finalData?.vectorMemories || cloudMemories || [],
           codeBlocks: finalData?.codeBlocks || [],
           images: finalData?.images || [],
           imagePrompt: finalData?.imagePrompt || undefined,
-          thinkingProcess: finalData?.thinkingProcess || undefined,
+          thinkingProcess: resolvedThoughts,
           autoSavedMemory: finalData?.autoSavedMemory || null,
+          isStreaming: false,
         };
 
-        const updateFinalMsg = (msgs: ChatMessage[]) =>
-          msgs.map((m) => (m.id === assistantMsgId ? assistantMessage : m));
+        updateMessageInSession((msgs) =>
+          msgs.map((m) => (m.id === assistantMsgId ? assistantMessage : m))
+        );
 
-        if (isTemporaryChat) {
-          setTemporarySession((prev) => ({
-            ...prev,
-            messages: updateFinalMsg(prev.messages),
-            updatedAt: Date.now(),
-          }));
-        } else {
-          setSessions((prev) =>
-            prev.map((s) => (s.id === targetSessionId ? { ...s, messages: updateFinalMsg(s.messages) } : s))
-          );
+        if (user && !user.isGuest && !isTemporaryChat && finalData?.autoSavedMemory) {
+          saveCloudMemory(user.uid, finalData.autoSavedMemory, 'user_memory').catch(() => {});
         }
       } else {
         const data = await response.json();
@@ -664,82 +640,43 @@ export default function App() {
           timestamp: Date.now(),
           sources: data.sources || [],
           webSearchQueries: data.webSearchQueries || [],
-          vectorMemories: data.recalledMemories || [],
+          vectorMemories: data.vectorMemories || data.recalledMemories || cloudMemories || [],
           codeBlocks: data.codeBlocks || [],
           images: data.images || [],
           imagePrompt: data.imagePrompt || undefined,
           thinkingProcess: data.thinkingProcess || undefined,
           autoSavedMemory: data.autoSavedMemory || null,
+          isStreaming: false,
         };
 
-        if (isTemporaryChat) {
-          setTemporarySession((prev) => ({
-            ...prev,
-            messages: [...prev.messages, assistantMessage],
-            updatedAt: Date.now(),
-          }));
-        } else {
-          setSessions((prev) =>
-            prev.map((s) =>
-              s.id === targetSessionId
-                ? {
-                    ...s,
-                    messages: [...(Array.isArray(s.messages) ? s.messages : updatedMessages), assistantMessage],
-                    updatedAt: Date.now(),
-                  }
-                : s
-            )
-          );
+        updateMessageInSession((msgs) =>
+          msgs.map((m) => (m.id === assistantMsgId ? assistantMessage : m))
+        );
+
+        if (user && !user.isGuest && !isTemporaryChat && data.autoSavedMemory) {
+          saveCloudMemory(user.uid, data.autoSavedMemory, 'user_memory').catch(() => {});
         }
       }
     } catch (err: any) {
       if (err.name === 'AbortError' || err.message?.includes('aborted') || err.message?.includes('AbortError')) {
-
+        updateMessageInSession((msgs) =>
+          msgs.map((m) => (m.id === assistantMsgId ? { ...m, isStreaming: false } : m))
+        );
         return;
       }
       console.error('Chat error:', err);
-      const errorMessage: ChatMessage = {
-        id: `msg_${Date.now()}_err`,
-        role: 'assistant',
-        content: `I encountered an issue processing your request: ${err.message || 'Please check your connection and try again.'}`,
-        timestamp: Date.now(),
-      };
-
-      if (isTemporaryChat) {
-        setTemporarySession((prev) => ({
-          ...prev,
-          messages: [...prev.messages, errorMessage],
-          updatedAt: Date.now(),
-        }));
-      } else {
-        setSessions((prev) =>
-          prev.map((s) =>
-            s.id === targetSessionId
-              ? {
-                  ...s,
-                  messages: [...(Array.isArray(s.messages) ? s.messages : updatedMessages), errorMessage],
-                  updatedAt: Date.now(),
-                }
-              : s
-          )
-        );
-      }
+      const errorContent = `### Request Error\n${err.message || 'Please check your connection and try again.'}`;
+      updateMessageInSession((msgs) =>
+        msgs.map((m) =>
+          m.id === assistantMsgId
+            ? { ...m, content: errorContent, isStreaming: false }
+            : m
+        )
+      );
     } finally {
       setIsLoading(false);
       abortControllerRef.current = null;
     }
-  };
-
-  const handleSelectPrompt = async (prompt: string, customTitle?: string) => {
-    const baseTitle = cleanTitle(customTitle || prompt);
-    const formattedTitle = baseTitle.slice(0, 35) + (baseTitle.length > 35 ? '...' : '');
-
-    if (currentSession && currentSession.messages.length === 0) {
-      setSessions((prev) =>
-        prev.map((s) => (s.id === currentSession.id ? { ...s, title: formattedTitle } : s))
-      );
-    }
-    await handleSendMessage(prompt, []);
   };
 
   const handleAdoptArenaWinner = (winnerContent: string, modelName: string) => {
@@ -794,16 +731,6 @@ export default function App() {
         onDeleteSession={handleDeleteSession}
         onRenameSession={handleRenameSession}
         onTogglePinSession={handleTogglePinSession}
-        onSelectPrompt={(prompt) => {
-          if (isTemporaryChat) {
-            setIsTemporaryChat(false);
-          }
-          handleSelectPrompt(prompt);
-          setCurrentView('chat');
-          if (typeof window !== 'undefined' && window.innerWidth < 768) {
-            setSidebarOpen(false);
-          }
-        }}
       />
 
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden relative z-0 bg-[#131314]">
@@ -813,10 +740,6 @@ export default function App() {
           onToggleSidebar={() => setSidebarOpen(!sidebarOpen)}
           currentView={currentView}
           onSwitchView={(v) => setCurrentView(v)}
-          enableSearch={enableSearch}
-          setEnableSearch={setEnableSearch}
-          onClearChat={handleClearCurrentChat}
-          hasMessages={currentSession.messages.length > 0}
           isTemporaryChat={isTemporaryChat}
           onToggleTemporaryChat={handleToggleTemporaryChat}
         />
@@ -838,7 +761,6 @@ export default function App() {
             onSelectModel={setSelectedModel}
             deepThinkingEnabled={deepThinkingEnabled}
             onToggleDeepThinking={setDeepThinkingEnabled}
-            onClearChat={handleClearCurrentChat}
             onStopGeneration={handleStopGeneration}
             isTemporaryChat={isTemporaryChat}
             onTurnOffTemporaryChat={handleTurnOffTemporaryChat}

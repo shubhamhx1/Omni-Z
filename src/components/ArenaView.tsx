@@ -6,7 +6,6 @@ import {
   Brain, 
   Code, 
   GraduationCap, 
-  Send, 
   Sparkles, 
   ThumbsUp, 
   Equal, 
@@ -21,7 +20,7 @@ import {
   Dna,
   X
 } from 'lucide-react';
-import { ArenaComparison, ArenaResponse } from '../types';
+import { ArenaComparison } from '../types';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { DnaRingLogo } from './DnaRingLogo';
 
@@ -32,49 +31,59 @@ interface ArenaViewProps {
 
 const AVAILABLE_MODELS = [
   {
-    id: 'omni-z-autonomous-builder',
-    name: 'Omni Z Pro',
-    badge: 'Single-Prompt Software Builder',
-    icon: Dna,
-    color: 'text-purple-400',
-    border: 'border-purple-400/40',
-    bg: 'bg-purple-400/10',
-    desc: 'Autonomous end-to-end full software & AI builder from a single prompt with zero limits.',
-  },
-  {
     id: 'omni-z-flash',
-    name: 'Omni Z',
-    badge: 'Flagship Intelligence',
+    name: 'Omni Z Flash Lite',
+    badge: 'Gemini 3.5 Lite',
     icon: Zap,
     color: 'text-[#38bdf8]',
     border: 'border-[#38bdf8]/40',
     bg: 'bg-[#38bdf8]/10',
-    desc: 'High-speed multimodal reasoning and live web search grounding.',
+    desc: 'Ultra-low-latency responses powered by Gemini 3.5 Flash Lite.',
+  },
+  {
+    id: 'omni-z-hydrogen',
+    name: 'Omni Z 4 Hydrogen',
+    badge: 'Gemini 4 Fast',
+    icon: Sparkles,
+    color: 'text-cyan-400',
+    border: 'border-cyan-400/40',
+    bg: 'bg-cyan-400/10',
+    desc: 'Next-gen Gemini 4 Hydrogen speed and analytical clarity.',
   },
   {
     id: 'omni-z-think',
     name: 'Omni Z Deep Think',
-    badge: 'Extended Reasoning',
+    badge: '4 Hydrogen XHIGH',
     icon: Brain,
     color: 'text-purple-400',
     border: 'border-purple-400/40',
     bg: 'bg-purple-400/10',
-    desc: 'Deep multi-step analytical chain of thought and logic validation.',
+    desc: 'Maximum native thinking depth with live streamed chain-of-thought.',
+  },
+  {
+    id: 'omni-z-autonomous-builder',
+    name: 'Omni Z Pro Builder',
+    badge: '4 Hydrogen HIGH',
+    icon: Dna,
+    color: 'text-fuchsia-400',
+    border: 'border-fuchsia-400/40',
+    bg: 'bg-fuchsia-400/10',
+    desc: 'Autonomous full-stack software architecture and complete implementations.',
   },
   {
     id: 'omni-z-code',
     name: 'Code Architect',
-    badge: 'Principal Systems',
+    badge: '4 Hydrogen HIGH',
     icon: Code,
     color: 'text-blue-400',
     border: 'border-blue-400/40',
     bg: 'bg-blue-400/10',
-    desc: 'Software architecture, asymptotic complexity O(...), and production code.',
+    desc: 'Modular engineering, complexity analysis O(...), and runnable tests.',
   },
   {
     id: 'omni-z-tutor',
     name: 'Masterclass Tutor',
-    badge: 'Socratic Learning',
+    badge: '4 Hydrogen MEDIUM',
     icon: GraduationCap,
     color: 'text-emerald-400',
     border: 'border-emerald-400/40',
@@ -127,13 +136,23 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const arenaAbortRef = useRef<AbortController | null>(null);
 
   const modelAObj = AVAILABLE_MODELS.find((m) => m.id === modelA) || AVAILABLE_MODELS[0];
-  const modelBObj = AVAILABLE_MODELS.find((m) => m.id === modelB) || AVAILABLE_MODELS[1];
+  const modelBObj = AVAILABLE_MODELS.find((m) => m.id === modelB) || AVAILABLE_MODELS[2];
 
   useEffect(() => {
     scrollRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [battles.length, isLoading]);
+
+  const handleStopArena = () => {
+    if (arenaAbortRef.current) {
+      arenaAbortRef.current.abort();
+      arenaAbortRef.current = null;
+    }
+    setIsLoading(false);
+    setActiveBattleId(null);
+  };
 
   const handleSendBattle = async (promptToSend?: string) => {
     const query = (promptToSend || inputPrompt).trim();
@@ -145,35 +164,152 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     const tempId = `battle_${Date.now()}`;
     setActiveBattleId(tempId);
 
+    const initialComparison: ArenaComparison = {
+      id: tempId,
+      prompt: query,
+      timestamp: Date.now(),
+      modelA: {
+        modelId: modelA,
+        modelName: `${modelAObj.name} (${modelAObj.badge})`,
+        content: '',
+        latencyMs: 0,
+        thinkingProcess: '',
+      },
+      modelB: {
+        modelId: modelB,
+        modelName: `${modelBObj.name} (${modelBObj.badge})`,
+        content: '',
+        latencyMs: 0,
+        thinkingProcess: '',
+      },
+      winner: null,
+    };
+
+    setBattles((prev) => [...prev, initialComparison]);
+
+    if (arenaAbortRef.current) {
+      arenaAbortRef.current.abort();
+    }
+    arenaAbortRef.current = new AbortController();
+
     try {
       const res = await fetch('/api/arena', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'text/event-stream, application/json',
+        },
+        signal: arenaAbortRef.current.signal,
         body: JSON.stringify({
           prompt: query,
           modelA,
           modelB,
           enableSearch,
+          stream: true,
         }),
       });
 
-      const data = await res.json();
-      if (data.modelA && data.modelB) {
-        const newComparison: ArenaComparison = {
-          id: tempId,
-          prompt: query,
-          timestamp: Date.now(),
-          modelA: data.modelA,
-          modelB: data.modelB,
-          winner: null,
-        };
-        setBattles((prev) => [...prev, newComparison]);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `HTTP ${res.status}`);
       }
-    } catch (err) {
-      console.warn('Arena submission failed:', err);
+
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('text/event-stream') && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let sseBuffer = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseBuffer += decoder.decode(value, { stream: true });
+          const lines = sseBuffer.split('\n');
+          sseBuffer = lines.pop() || '';
+
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith('data: ')) continue;
+            try {
+              const evt = JSON.parse(line.slice(6));
+              const sideKey = evt.side === 'A' ? 'modelA' : evt.side === 'B' ? 'modelB' : null;
+              if (!sideKey) continue;
+
+              if (evt.type === 'chunk') {
+                setBattles((prev) =>
+                  prev.map((b) =>
+                    b.id === tempId
+                      ? { ...b, [sideKey]: { ...b[sideKey], content: b[sideKey].content + evt.text } }
+                      : b
+                  )
+                );
+              } else if (evt.type === 'thought') {
+                setBattles((prev) =>
+                  prev.map((b) =>
+                    b.id === tempId
+                      ? {
+                          ...b,
+                          [sideKey]: {
+                            ...b[sideKey],
+                            thinkingProcess: (b[sideKey].thinkingProcess || '') + evt.text,
+                          },
+                        }
+                      : b
+                  )
+                );
+              } else if (evt.type === 'side_done' && evt.result) {
+                setBattles((prev) =>
+                  prev.map((b) => (b.id === tempId ? { ...b, [sideKey]: evt.result } : b))
+                );
+              } else if (evt.type === 'side_error') {
+                setBattles((prev) =>
+                  prev.map((b) =>
+                    b.id === tempId
+                      ? {
+                          ...b,
+                          [sideKey]: {
+                            ...b[sideKey],
+                            content: `### Generation Error\n${evt.error || 'Failed to generate response.'}`,
+                            latencyMs: evt.latencyMs || 0,
+                            error: evt.error,
+                          },
+                        }
+                      : b
+                  )
+                );
+              }
+            } catch {}
+          }
+        }
+      } else {
+        const data = await res.json();
+        if (data.modelA && data.modelB) {
+          setBattles((prev) =>
+            prev.map((b) =>
+              b.id === tempId ? { ...b, modelA: data.modelA, modelB: data.modelB } : b
+            )
+          );
+        }
+      }
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        const msg = err?.message || 'Arena comparison failed.';
+        setBattles((prev) =>
+          prev.map((b) =>
+            b.id === tempId
+              ? {
+                  ...b,
+                  modelA: b.modelA.content ? b.modelA : { ...b.modelA, content: `### Error\n${msg}`, error: msg },
+                  modelB: b.modelB.content ? b.modelB : { ...b.modelB, content: `### Error\n${msg}`, error: msg },
+                }
+              : b
+          )
+        );
+      }
     } finally {
       setIsLoading(false);
       setActiveBattleId(null);
+      arenaAbortRef.current = null;
     }
   };
 
@@ -357,17 +493,23 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
                   <div className="flex items-center justify-between pb-3 border-b border-[#282a2e]">
                     <div className="flex items-center gap-2">
-                      <div className="w-2.5 h-2.5 rounded-full bg-[#38bdf8]" />
+                      <div className={`w-2.5 h-2.5 rounded-full bg-[#38bdf8] ${isLoading && activeBattleId === battle.id && battle.modelA.latencyMs === 0 ? 'animate-pulse' : ''}`} />
                       <span className="text-xs font-bold text-white">{battle.modelA.modelName}</span>
                     </div>
 
                     <div className="flex items-center gap-2 text-[11px] text-[#9aa0a6] font-mono">
-                      <span className="flex items-center gap-1">
-                        <Clock className="w-3 h-3 text-[#38bdf8]" />
-                        {(battle.modelA.latencyMs / 1000).toFixed(2)}s
-                      </span>
-                      {battle.modelA.tokenEstimate && (
-                        <span>• ~{battle.modelA.tokenEstimate} tok</span>
+                      {isLoading && activeBattleId === battle.id && battle.modelA.latencyMs === 0 ? (
+                        <span className="text-[#38bdf8] animate-pulse">Streaming...</span>
+                      ) : (
+                        <>
+                          <span className="flex items-center gap-1">
+                            <Clock className="w-3 h-3 text-[#38bdf8]" />
+                            {(battle.modelA.latencyMs / 1000).toFixed(2)}s
+                          </span>
+                          {battle.modelA.tokenEstimate && (
+                            <span>• ~{battle.modelA.tokenEstimate} tok</span>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -400,7 +542,14 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                   )}
 
                   <div className="mt-4 text-xs sm:text-sm">
-                    <MarkdownRenderer content={battle.modelA.content} />
+                    {!battle.modelA.content && isLoading && activeBattleId === battle.id ? (
+                      <div className="flex items-center gap-2 text-[#9aa0a6] py-3">
+                        <div className="w-3.5 h-3.5 rounded-full border-2 border-[#38bdf8]/30 border-t-[#38bdf8] animate-spin" />
+                        <span>Generating response...</span>
+                      </div>
+                    ) : (
+                      <MarkdownRenderer content={battle.modelA.content} />
+                    )}
                   </div>
                 </div>
 
@@ -434,17 +583,23 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
                   <div className="flex items-center justify-between pb-3 border-b border-[#282a2e]">
                     <div className="flex items-center gap-2">
-                      <div className="w-2.5 h-2.5 rounded-full bg-purple-400" />
+                      <div className={`w-2.5 h-2.5 rounded-full bg-purple-400 ${isLoading && activeBattleId === battle.id && battle.modelB.latencyMs === 0 ? 'animate-pulse' : ''}`} />
                       <span className="text-xs font-bold text-white">{battle.modelB.modelName}</span>
                     </div>
 
                     <div className="flex items-center gap-2 text-[11px] text-[#9aa0a6] font-mono">
-                      <span className="flex items-center gap-1">
-                        <Clock className="w-3 h-3 text-purple-400" />
-                        {(battle.modelB.latencyMs / 1000).toFixed(2)}s
-                      </span>
-                      {battle.modelB.tokenEstimate && (
-                        <span>• ~{battle.modelB.tokenEstimate} tok</span>
+                      {isLoading && activeBattleId === battle.id && battle.modelB.latencyMs === 0 ? (
+                        <span className="text-purple-400 animate-pulse">Streaming...</span>
+                      ) : (
+                        <>
+                          <span className="flex items-center gap-1">
+                            <Clock className="w-3 h-3 text-purple-400" />
+                            {(battle.modelB.latencyMs / 1000).toFixed(2)}s
+                          </span>
+                          {battle.modelB.tokenEstimate && (
+                            <span>• ~{battle.modelB.tokenEstimate} tok</span>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -477,7 +632,14 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                   )}
 
                   <div className="mt-4 text-xs sm:text-sm">
-                    <MarkdownRenderer content={battle.modelB.content} />
+                    {!battle.modelB.content && isLoading && activeBattleId === battle.id ? (
+                      <div className="flex items-center gap-2 text-[#9aa0a6] py-3">
+                        <div className="w-3.5 h-3.5 rounded-full border-2 border-purple-400/30 border-t-purple-400 animate-spin" />
+                        <span>Generating response...</span>
+                      </div>
+                    ) : (
+                      <MarkdownRenderer content={battle.modelB.content} />
+                    )}
                   </div>
                 </div>
 
@@ -553,33 +715,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           </div>
         ))}
 
-        {isLoading && (
-          <div className="max-w-6xl mx-auto bg-[#18191c] rounded-2xl border border-[#282a2e] overflow-hidden p-6 space-y-6 animate-pulse">
-            <div className="flex items-center justify-between pb-4 border-b border-[#282a2e]">
-              <div className="h-4 w-48 bg-[#282a2e] rounded-md" />
-              <div className="flex items-center gap-2">
-                <div className="w-2.5 h-2.5 rounded-full bg-[#38bdf8] animate-ping" />
-                <span className="text-xs text-[#9aa0a6] font-mono">
-                  Dueling {modelAObj.name} vs {modelBObj.name}...
-                </span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="space-y-3">
-                <div className="h-3 w-32 bg-[#282a2e] rounded-md" />
-                <div className="h-16 w-full bg-[#202226] rounded-xl" />
-                <div className="h-24 w-full bg-[#202226] rounded-xl" />
-              </div>
-              <div className="space-y-3">
-                <div className="h-3 w-32 bg-[#282a2e] rounded-md" />
-                <div className="h-16 w-full bg-[#202226] rounded-xl" />
-                <div className="h-24 w-full bg-[#202226] rounded-xl" />
-              </div>
-            </div>
-          </div>
-        )}
-
         <div ref={scrollRef} />
       </div>
 
@@ -615,14 +750,24 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 <span>Search: {enableSearch ? 'Live' : 'Off'}</span>
               </button>
 
-              <button
-                onClick={() => handleSendBattle()}
-                disabled={!inputPrompt.trim() || isLoading}
-                className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-gradient-to-r from-[#38bdf8] via-[#818cf8] to-[#c084fc] text-black font-semibold text-xs hover:opacity-90 transition-opacity disabled:opacity-40 cursor-pointer shadow-md"
-              >
-                <GitCompare className="w-3.5 h-3.5" />
-                <span>Compare Models</span>
-              </button>
+              {isLoading ? (
+                <button
+                  onClick={handleStopArena}
+                  className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-300 font-semibold text-xs hover:bg-rose-500/30 transition-colors cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Stop Stream</span>
+                </button>
+              ) : (
+                <button
+                  onClick={() => handleSendBattle()}
+                  disabled={!inputPrompt.trim()}
+                  className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-gradient-to-r from-[#38bdf8] via-[#818cf8] to-[#c084fc] text-black font-semibold text-xs hover:opacity-90 transition-opacity disabled:opacity-40 cursor-pointer shadow-md"
+                >
+                  <GitCompare className="w-3.5 h-3.5" />
+                  <span>Compare Models</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

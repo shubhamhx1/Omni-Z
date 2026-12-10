@@ -22,10 +22,10 @@ if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
+const EPHEMERAL_FALLBACK_KEY = crypto.randomBytes(32).toString('hex');
 const ENCRYPTION_SECRET = process.env.OAUTH_ENCRYPTION_KEY || 
   process.env.GEMINI_API_KEY || 
-  (firebaseConfig as any).apiKey || 
-  'omniz-oauth-secure-fallback-key-2026';
+  EPHEMERAL_FALLBACK_KEY;
 
 const HASHED_KEY = crypto.createHash('sha256').update(ENCRYPTION_SECRET).digest();
 
@@ -159,11 +159,20 @@ export function verifyState(stateStr: string): { userId: string; userEmail: stri
   try {
     const decoded = JSON.parse(Buffer.from(stateStr, 'base64url').toString('utf-8'));
     const { p, h } = decoded;
-    const computedHmac = crypto.createHmac('sha256', HASHED_KEY).update(p).digest('hex');
-    if (computedHmac !== h) {
+    if (typeof p !== 'string' || typeof h !== 'string') {
       return null;
     }
-    return JSON.parse(p);
+    const computedHmac = crypto.createHmac('sha256', HASHED_KEY).update(p).digest();
+    const providedHmac = Buffer.from(h, 'hex');
+    if (computedHmac.length !== providedHmac.length || !crypto.timingSafeEqual(computedHmac, providedHmac)) {
+      return null;
+    }
+    const parsed = JSON.parse(p);
+    // Reject expired OAuth state tokens older than 15 minutes
+    if (typeof parsed?.t !== 'number' || Date.now() - parsed.t > 15 * 60 * 1000) {
+      return null;
+    }
+    return parsed;
   } catch (err) {
     return null;
   }

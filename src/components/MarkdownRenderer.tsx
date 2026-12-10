@@ -1,6 +1,7 @@
 import React from 'react';
 import { marked } from 'marked';
 import katex from 'katex';
+import DOMPurify from 'dompurify';
 import { CodeBlock } from './CodeBlock';
 
 marked.setOptions({
@@ -121,7 +122,12 @@ function renderContentWithMath(rawText: string): string {
     html = html.replaceAll(currKey, currVal);
   });
 
-  return html;
+  return DOMPurify.sanitize(html, {
+    USE_PROFILES: { html: true, mathMl: true, svg: true },
+    ADD_ATTR: ['target', 'rel', 'loading', 'aria-hidden', 'style'],
+    FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'button'],
+    FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur'],
+  });
 }
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) => {

@@ -27,6 +27,20 @@
         "pinnedAt": { "type": "number", "description": "Timestamp when pinned." }
       },
       "required": ["id", "userId", "title"]
+    },
+    "UserMemory": {
+      "title": "UserMemory",
+      "description": "A persistent vector memory entry belonging to a user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Memory ID." },
+        "userId": { "type": "string", "description": "ID of the owner user." },
+        "content": { "type": "string", "maxLength": 1000, "description": "Memory text content." },
+        "category": { "type": "string", "description": "Memory category." },
+        "embedding": { "type": "array", "items": { "type": "number" }, "description": "Compact Gemini embedding vector." },
+        "createdAt": { "type": "number", "description": "Epoch timestamp." }
+      },
+      "required": ["id", "userId", "content", "category", "createdAt"]
     }
   },
   "firestore": {
@@ -37,6 +51,10 @@
     "/users/{userId}/sessions/{sessionId}": {
       "schema": "UserSession",
       "description": "Conversations stored under the authenticated user."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": "UserMemory",
+      "description": "Persistent vector memories restricted to the authenticated owner."
     }
   }
 }

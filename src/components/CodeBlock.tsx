@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
+import DOMPurify from 'dompurify';
 import { Copy, Check, Play, Download, Terminal, ChevronDown, ChevronUp, Eye, Code } from 'lucide-react';
 import { PythonExecutionResult } from '../types';
+import { auth } from '../firebase';
 
 interface CodeBlockProps {
   language: string;
@@ -56,9 +58,16 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
     setIsRunning(true);
     setShowResult(true);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      try {
+        const idToken = await auth.currentUser?.getIdToken();
+        if (idToken) {
+          headers['Authorization'] = `Bearer ${idToken}`;
+        }
+      } catch {}
       const res = await fetch('/api/execute-python', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ code }),
       });
       const data = await res.json();
@@ -130,7 +139,14 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
       {showPreview && isRenderable ? (
         <div className="p-4 bg-white rounded-b-2xl min-h-[160px] flex items-center justify-center">
           {cleanLang === 'svg' ? (
-            <div dangerouslySetInnerHTML={{ __html: code }} />
+            <div
+              dangerouslySetInnerHTML={{
+                __html: DOMPurify.sanitize(code, {
+                  USE_PROFILES: { svg: true, svgFilters: true },
+                  FORBID_TAGS: ['script', 'foreignObject'],
+                }),
+              }}
+            />
           ) : (
             <iframe
               title="Preview"

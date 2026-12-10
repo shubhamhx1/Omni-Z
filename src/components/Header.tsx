@@ -1,8 +1,5 @@
 import React from 'react';
-import { 
-  GitCompare,
-  Sparkles
-} from 'lucide-react';
+import { GitCompare } from 'lucide-react';
 import { DnaRingLogo } from './DnaRingLogo';
 import { TemporaryChatButton } from './TemporaryChatButton';
 import { Tooltip } from './Tooltip';
@@ -12,10 +9,6 @@ interface HeaderProps {
   onToggleSidebar: () => void;
   currentView?: 'chat' | 'arena';
   onSwitchView?: (view: 'chat' | 'arena') => void;
-  enableSearch?: boolean;
-  setEnableSearch?: (val: boolean) => void;
-  onClearChat?: () => void;
-  hasMessages?: boolean;
   isTemporaryChat?: boolean;
   onToggleTemporaryChat?: () => void;
 }

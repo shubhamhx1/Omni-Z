@@ -54,33 +54,12 @@ export interface ChatSession {
   pinnedAt?: number;
 }
 
-export interface ArtifactItem {
-  id: string;
-  title: string;
-  type: 'code' | 'web' | 'svg' | 'markdown';
-  language?: string;
-  content: string;
-}
-
 export interface PythonExecutionResult {
   success: boolean;
   stdout: string;
   stderr: string;
   execution_time_ms: number;
   variables: Record<string, string>;
-}
-
-export interface DocumentAnalysisResult {
-  analysis: string;
-  fileName: string;
-  indexedChunksCount: number;
-}
-
-export interface GeneratedImageResult {
-  prompt: string;
-  style: string;
-  svg: string | null;
-  description: string;
 }
 
 export interface ArenaResponse {
