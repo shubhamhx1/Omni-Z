@@ -48,11 +48,62 @@ function keywordOverlapScore(queryText: string, content: string): number {
   return Math.min(0.9, hits / Math.max(words.length, 3));
 }
 
-async function fetchEmbedding(text: string): Promise<number[] | null> {
+const MEMORY_CACHE_TTL_MS = 5 * 60 * 1000;
+const memoryCache = new Map<string, { docs: StoredFirestoreMemory[]; fetchedAt: number }>();
+const inflightLoads = new Map<string, Promise<StoredFirestoreMemory[]>>();
+
+async function loadUserMemoriesCached(userId: string): Promise<StoredFirestoreMemory[]> {
+  const cached = memoryCache.get(userId);
+  if (cached && Date.now() - cached.fetchedAt < MEMORY_CACHE_TTL_MS) {
+    return cached.docs;
+  }
+
+  const existing = inflightLoads.get(userId);
+  if (existing) return existing;
+
+  const loadPromise = (async () => {
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'users', userId, 'memories'),
+          orderBy('createdAt', 'desc'),
+          limit(40)
+        )
+      );
+      const docs: StoredFirestoreMemory[] = [];
+      snap.forEach((docSnap) => {
+        const data = docSnap.data() as StoredFirestoreMemory;
+        if (data && typeof data.content === 'string') {
+          docs.push({ ...data, id: data.id || docSnap.id });
+        }
+      });
+      memoryCache.set(userId, { docs, fetchedAt: Date.now() });
+      return docs;
+    } catch (err) {
+      console.warn('[Firestore Memory] Load note:', err);
+      return cached?.docs || [];
+    } finally {
+      inflightLoads.delete(userId);
+    }
+  })();
+
+  inflightLoads.set(userId, loadPromise);
+  return loadPromise;
+}
+
+export function preloadCloudMemories(userId: string): void {
+  if (!userId) return;
+  loadUserMemoriesCached(userId).catch(() => {});
+}
+
+async function fetchEmbedding(text: string, timeoutMs = 450): Promise<number[] | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch('/api/embed', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
       body: JSON.stringify({ text: text.slice(0, 1500) }),
     });
     if (!res.ok) return null;
@@ -64,6 +115,8 @@ async function fetchEmbedding(text: string): Promise<number[] | null> {
     return null;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -76,7 +129,7 @@ export async function saveCloudMemory(
   if (!userId || !trimmed) return null;
 
   const id = `mem_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const embedding = await fetchEmbedding(trimmed);
+  const embedding = await fetchEmbedding(trimmed, 4000);
   const createdAt = Date.now();
 
   const record: StoredFirestoreMemory = {
@@ -89,6 +142,14 @@ export async function saveCloudMemory(
   };
 
   await setDoc(doc(db, 'users', userId, 'memories', id), record);
+
+  const cached = memoryCache.get(userId);
+  if (cached) {
+    memoryCache.set(userId, {
+      docs: [record, ...cached.docs].slice(0, 40),
+      fetchedAt: Date.now(),
+    });
+  }
 
   return {
     id,
@@ -106,25 +167,32 @@ export async function queryCloudMemories(
   if (!userId || !queryText.trim()) return [];
 
   try {
-    const snap = await getDocs(
-      query(
-        collection(db, 'users', userId, 'memories'),
-        orderBy('createdAt', 'desc'),
-        limit(40)
-      )
-    );
-    if (snap.empty) return [];
+    const cached = memoryCache.get(userId);
+    let docs: StoredFirestoreMemory[];
+    if (cached && Date.now() - cached.fetchedAt < MEMORY_CACHE_TTL_MS) {
+      docs = cached.docs;
+    } else {
+      // Never block chat TTFT on a slow Firestore cold fetch
+      docs = await Promise.race([
+        loadUserMemoriesCached(userId),
+        new Promise<StoredFirestoreMemory[]>((resolve) => setTimeout(() => resolve([]), 300)),
+      ]);
+    }
 
-    const docs: StoredFirestoreMemory[] = [];
-    snap.forEach((docSnap) => {
-      const data = docSnap.data() as StoredFirestoreMemory;
-      if (data && typeof data.content === 'string') {
-        docs.push({ ...data, id: data.id || docSnap.id });
-      }
-    });
+    if (!docs.length) return [];
 
+    // Fast keyword scoring first (<1ms). Only invoke /api/embed when the user explicitly
+    // asks to recall memory AND keyword matching found fewer than 2 hits.
+    const explicitRecallIntent = /\b(remember|recall|preference|prefer|my name|my favorite|what did i|told you|saved note|about me)\b/i.test(queryText);
     const hasEmbeddings = docs.some((d) => Array.isArray(d.embedding) && d.embedding.length > 0);
-    const queryVector = hasEmbeddings ? await fetchEmbedding(queryText) : null;
+    let queryVector: number[] | null = null;
+
+    if (explicitRecallIntent && hasEmbeddings) {
+      const quickHits = docs.filter((d) => keywordOverlapScore(queryText, d.content) >= 0.35).length;
+      if (quickHits < 2) {
+        queryVector = await fetchEmbedding(queryText, 400);
+      }
+    }
 
     const scored = docs
       .map((item) => {
@@ -156,4 +224,11 @@ export async function queryCloudMemories(
 export async function deleteCloudMemory(userId: string, memoryId: string): Promise<void> {
   if (!userId || !memoryId) return;
   await deleteDoc(doc(db, 'users', userId, 'memories', memoryId));
+  const cached = memoryCache.get(userId);
+  if (cached) {
+    memoryCache.set(userId, {
+      docs: cached.docs.filter((d) => d.id !== memoryId),
+      fetchedAt: Date.now(),
+    });
+  }
 }

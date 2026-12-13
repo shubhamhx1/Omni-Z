@@ -130,39 +130,46 @@ function renderContentWithMath(rawText: string): string {
   });
 }
 
-export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) => {
+export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(({ content }) => {
+  const renderedParts = React.useMemo(() => {
+    const parts: Array<{ type: 'text' | 'code'; value: string; language?: string; html?: string }> = [];
 
-  const parts: Array<{ type: 'text' | 'code'; value: string; language?: string }> = [];
+    const codeRegex = /```([a-zA-Z0-9_\-]+)?\n([\s\S]*?)```/g;
+    let lastIndex = 0;
+    let match;
 
-  const codeRegex = /```([a-zA-Z0-9_\-]+)?\n([\s\S]*?)```/g;
-  let lastIndex = 0;
-  let match;
+    while ((match = codeRegex.exec(content)) !== null) {
+      if (match.index > lastIndex) {
+        const textValue = content.substring(lastIndex, match.index);
+        parts.push({
+          type: 'text',
+          value: textValue,
+          html: renderContentWithMath(textValue),
+        });
+      }
+      parts.push({
+        type: 'code',
+        language: match[1] || 'text',
+        value: match[2].trim(),
+      });
+      lastIndex = match.index + match[0].length;
+    }
 
-  while ((match = codeRegex.exec(content)) !== null) {
-    if (match.index > lastIndex) {
+    if (lastIndex < content.length) {
+      const textValue = content.substring(lastIndex);
       parts.push({
         type: 'text',
-        value: content.substring(lastIndex, match.index),
+        value: textValue,
+        html: renderContentWithMath(textValue),
       });
     }
-    parts.push({
-      type: 'code',
-      language: match[1] || 'text',
-      value: match[2].trim(),
-    });
-    lastIndex = match.index + match[0].length;
-  }
 
-  if (lastIndex < content.length) {
-    parts.push({
-      type: 'text',
-      value: content.substring(lastIndex),
-    });
-  }
+    return parts;
+  }, [content]);
 
   return (
     <div className="space-y-4 text-[#e3e3e3]">
-      {parts.map((part, index) => {
+      {renderedParts.map((part, index) => {
         if (part.type === 'code') {
           return (
             <CodeBlock
@@ -173,16 +180,14 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) =
           );
         }
 
-        const rawHtml = renderContentWithMath(part.value);
-
         return (
           <div
             key={index}
             className="omniz-content"
-            dangerouslySetInnerHTML={{ __html: rawHtml }}
+            dangerouslySetInnerHTML={{ __html: part.html || '' }}
           />
         );
       })}
     </div>
   );
-};
+});

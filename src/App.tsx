@@ -7,7 +7,7 @@ import { ChatMessage, Attachment, ChatSession } from './types';
 import { useAuth } from './context/AuthContext';
 import { db } from './firebase';
 import { doc, setDoc, deleteDoc, getDocs, collection, query, orderBy, limit } from 'firebase/firestore';
-import { queryCloudMemories, saveCloudMemory } from './services/firestoreMemory';
+import { queryCloudMemories, saveCloudMemory, preloadCloudMemories } from './services/firestoreMemory';
 
 const INITIAL_SESSION_ID = 'session_default';
 
@@ -123,6 +123,7 @@ export default function App() {
   const saveSessionsTimerRef = useRef<any>(null);
 
   useEffect(() => {
+    if (isLoading) return;
     if (saveSessionsTimerRef.current) {
       clearTimeout(saveSessionsTimerRef.current);
     }
@@ -132,11 +133,11 @@ export default function App() {
       } catch (e) {
         console.warn('Failed to save sessions to storage:', e);
       }
-    }, 600);
+    }, 800);
     return () => {
       if (saveSessionsTimerRef.current) clearTimeout(saveSessionsTimerRef.current);
     };
-  }, [sessions]);
+  }, [sessions, isLoading]);
 
   useEffect(() => {
     try {
@@ -146,6 +147,7 @@ export default function App() {
 
   useEffect(() => {
     if (!user || user.isGuest) return;
+    preloadCloudMemories(user.uid);
 
     let isMounted = true;
     const loadFromFirestore = async () => {
@@ -225,36 +227,37 @@ export default function App() {
   }, [user]);
 
   useEffect(() => {
-    if (!user || user.isGuest) return;
+    if (!user || user.isGuest || isLoading) return;
 
-    const syncToFirestore = async () => {
+    const timer = setTimeout(async () => {
       try {
         const deletedIds = getDeletedSessionIds();
-        const validChats = sessions.filter(
-          (s) => !deletedIds.has(s.id) && s.messages && s.messages.length > 0
+        const activeChat = sessions.find(
+          (s) => s.id === activeSessionId && !deletedIds.has(s.id) && s.messages && s.messages.length > 0
         );
-        for (const s of validChats.slice(0, 15)) {
-          await setDoc(
-            doc(db, 'users', user.uid, 'sessions', s.id),
-            {
-              id: s.id,
-              userId: user.uid,
-              title: s.title,
-              messages: JSON.stringify(s.messages.slice(-30)),
-              updatedAt: s.updatedAt,
-              createdAt: s.createdAt,
-              isPinned: Boolean(s.isPinned),
-              pinnedAt: s.pinnedAt || null,
-            },
-            { merge: true }
-          );
-        }
+        if (!activeChat) return;
+
+        await setDoc(
+          doc(db, 'users', user.uid, 'sessions', activeChat.id),
+          {
+            id: activeChat.id,
+            userId: user.uid,
+            title: activeChat.title,
+            messages: JSON.stringify(activeChat.messages.slice(-30)),
+            updatedAt: activeChat.updatedAt,
+            createdAt: activeChat.createdAt,
+            isPinned: Boolean(activeChat.isPinned),
+            pinnedAt: activeChat.pinnedAt || null,
+          },
+          { merge: true }
+        );
       } catch (err) {
         console.warn('Firestore session sync note:', err);
       }
-    };
-    syncToFirestore();
-  }, [sessions, user]);
+    }, 1200);
+
+    return () => clearTimeout(timer);
+  }, [sessions, activeSessionId, user, isLoading]);
 
   const currentSession = isTemporaryChat
     ? temporarySession
@@ -565,39 +568,63 @@ export default function App() {
         let streamError: string | null = null;
 
         let sseBuffer = '';
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          sseBuffer += decoder.decode(value, { stream: true });
-          const lines = sseBuffer.split('\n');
-          sseBuffer = lines.pop() || '';
+        let rafId: number | null = null;
+        const scheduleStreamRender = () => {
+          if (rafId !== null) return;
+          rafId = requestAnimationFrame(() => {
+            rafId = null;
+            const currentText = accumulatedText;
+            const currentThoughts = accumulatedThoughts;
+            updateMessageInSession((msgs) =>
+              msgs.map((m) =>
+                m.id === assistantMsgId
+                  ? {
+                      ...m,
+                      content: currentText,
+                      ...(currentThoughts ? { thinkingProcess: currentThoughts } : {}),
+                    }
+                  : m
+              )
+            );
+          });
+        };
 
-          for (const rawLine of lines) {
-            const line = rawLine.trim();
-            if (line.startsWith('data: ')) {
-              try {
-                const parsed = JSON.parse(line.slice(6));
-                if (parsed.type === 'thought') {
-                  accumulatedThoughts += parsed.text;
-                  const currentThoughts = accumulatedThoughts;
-                  updateMessageInSession((msgs) =>
-                    msgs.map((m) =>
-                      m.id === assistantMsgId ? { ...m, thinkingProcess: currentThoughts } : m
-                    )
-                  );
-                } else if (parsed.type === 'chunk') {
-                  accumulatedText += parsed.text;
-                  const currentText = accumulatedText;
-                  updateMessageInSession((msgs) =>
-                    msgs.map((m) => (m.id === assistantMsgId ? { ...m, content: currentText } : m))
-                  );
-                } else if (parsed.type === 'done') {
-                  finalData = parsed;
-                } else if (parsed.type === 'error') {
-                  streamError = parsed.error || 'A streaming error occurred';
-                }
-              } catch {}
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            sseBuffer += decoder.decode(value, { stream: true });
+            const lines = sseBuffer.split('\n');
+            sseBuffer = lines.pop() || '';
+
+            let dirty = false;
+            for (const rawLine of lines) {
+              const line = rawLine.trim();
+              if (line.startsWith('data: ')) {
+                try {
+                  const parsed = JSON.parse(line.slice(6));
+                  if (parsed.type === 'thought') {
+                    accumulatedThoughts += parsed.text;
+                    dirty = true;
+                  } else if (parsed.type === 'chunk') {
+                    accumulatedText += parsed.text;
+                    dirty = true;
+                  } else if (parsed.type === 'done') {
+                    finalData = parsed;
+                  } else if (parsed.type === 'error') {
+                    streamError = parsed.error || 'A streaming error occurred';
+                  }
+                } catch {}
+              }
             }
+            if (dirty) {
+              scheduleStreamRender();
+            }
+          }
+        } finally {
+          if (rafId !== null) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
           }
         }
 
